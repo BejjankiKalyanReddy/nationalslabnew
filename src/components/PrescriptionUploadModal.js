@@ -62,8 +62,23 @@ const PrescriptionUploadModal = ({ isOpen, onClose }) => {
     setError('');
 
     try {
-      // 1. Upload prescription file
-      const uploadRes = await uploadFile(file, 'prescriptions');
+      // 1. Upload prescription file with standardized naming template
+      const originalName = file.name || 'prescription.jpg';
+      const match = /\.(\w+)$/.exec(originalName);
+      const ext = match ? match[1].toLowerCase() : 'jpg';
+      const customerName = (fullname || 'customer')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '') || 'customer';
+      const custId = user ? (user.user_id || user.id || 'guest') : 'guest';
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const templateFilename = `prescri_${customerName}_${custId}_${timestamp}.${ext}`;
+
+      const uploadRes = await uploadFile(file, 'prescriptions', templateFilename);
       const prescriptionUrl = uploadRes.url;
 
       // 2. Create booking inquiry order with prescription URL

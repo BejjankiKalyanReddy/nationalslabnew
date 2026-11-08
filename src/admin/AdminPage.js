@@ -331,6 +331,9 @@ const AdminPage = () => {
             <AdminOrdersTab
               orders={orders}
               agents={agents}
+              tests={tests}
+              slots={slots}
+              currentLab={currentLab}
               onRefresh={refreshAllData}
             />
           )}

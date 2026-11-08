@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { adminLogin, DEFAULT_ADMIN_TOKEN, DEFAULT_ADMIN_USER } from '../services/api';
 
 const AdminLogin = ({ onLoginSuccess }) => {
-  const [email, setEmail] = useState('k@gmail.com');
+  const [email, setEmail] = useState('admin@nationalslab.com');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -39,13 +39,6 @@ const AdminLogin = ({ onLoginSuccess }) => {
     }
   };
 
-  const handleQuickAccess = () => {
-    // Immediate administrative access for NationalsLab management with verified backend JWT
-    localStorage.setItem('adminToken', DEFAULT_ADMIN_TOKEN);
-    localStorage.setItem('adminUser', JSON.stringify(DEFAULT_ADMIN_USER));
-    onLoginSuccess(DEFAULT_ADMIN_USER, DEFAULT_ADMIN_TOKEN);
-  };
-
   return (
     <div className="admin-login-wrapper">
       <div className="admin-login-card">
@@ -68,7 +61,7 @@ const AdminLogin = ({ onLoginSuccess }) => {
               type="email"
               className="admin-form-input"
               required
-              placeholder="e.g. k@gmail.com or admin@nationalslab.com"
+              placeholder=" admin@nationalslab.com"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />
@@ -94,17 +87,6 @@ const AdminLogin = ({ onLoginSuccess }) => {
             {loading ? 'Authenticating…' : '🔐 Sign In to Admin Portal'}
           </button>
         </form>
-
-        <div className="admin-quick-login-box">
-          <p>Need instant access to manage NationalsLab?</p>
-          <button
-            type="button"
-            className="btn-quick-admin-login"
-            onClick={handleQuickAccess}
-          >
-            ⚡ Quick Access as NationalsLab Admin
-          </button>
-        </div>
       </div>
     </div>
   );

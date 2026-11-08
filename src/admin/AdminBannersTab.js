@@ -53,7 +53,15 @@ const AdminBannersTab = ({ currentLab = null }) => {
     setError('');
 
     try {
-      const upRes = await uploadFile(file, 'banners');
+      const originalName = file.name || 'banner.jpg';
+      const match = /\.(\w+)$/.exec(originalName);
+      const ext = match ? match[1].toLowerCase() : 'jpg';
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const templateFilename = `banner_${labId || 'lab'}_${timestamp}.${ext}`;
+
+      const upRes = await uploadFile(file, 'banners', templateFilename);
       const bannerUrl = upRes.url || upRes.fileUrl;
       await createBanner({
         labId: labId,

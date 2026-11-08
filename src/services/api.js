@@ -15,8 +15,8 @@ export const DEFAULT_ADMIN_TOKEN =
 export const DEFAULT_ADMIN_USER = {
   adminId: 14441,
   adminName: 'NationalsLab Operations Manager',
-  adminEmail: 'k@gmail.com',
-  adminMobileNumber: '9701636472',
+  adminEmail: 'admin@nationalslab.com',
+  adminMobileNumber: '9988776655',
   approvalStatus: 'APPROVED',
 };
 
@@ -54,7 +54,7 @@ const request = async (method, path, body = null, params = null) => {
   const res = await fetch(url.toString(), options);
   if (!res.ok) {
     let errorText = '';
-    try { errorText = await res.text(); } catch (_) {}
+    try { errorText = await res.text(); } catch (_) { }
     throw { status: res.status, message: errorText || res.statusText };
   }
   const text = await res.text();
@@ -132,9 +132,20 @@ export const deleteFamilyProfile = (id) =>
 
 // ─── File Upload / Prescription ──────────────────────────────────────────────
 
-export const uploadFile = async (file, folder = 'prescriptions') => {
+export const uploadFile = async (file, folder = 'prescriptions', customFilename = null) => {
   const formData = new FormData();
-  formData.append('file', file);
+  if (customFilename && typeof File !== 'undefined' && file instanceof File) {
+    try {
+      const renamedFile = new File([file], customFilename, { type: file.type });
+      formData.append('file', renamedFile);
+    } catch {
+      formData.append('file', file);
+    }
+    formData.append('customFilename', customFilename);
+  } else {
+    formData.append('file', file);
+    if (customFilename) formData.append('customFilename', customFilename);
+  }
   if (folder) formData.append('folder', folder);
   const token = localStorage.getItem('authToken');
   const res = await fetch(`${BASE_URL}/api/upload`, {
@@ -234,7 +245,7 @@ export const bulkUploadTests = async (file, labId = LAB_ID) => {
 
   if (!res.ok) {
     let errorText = '';
-    try { errorText = await res.text(); } catch (_) {}
+    try { errorText = await res.text(); } catch (_) { }
     throw new Error(errorText || 'Bulk upload failed');
   }
 

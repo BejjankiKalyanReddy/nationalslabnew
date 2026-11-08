@@ -354,7 +354,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         const benefitVal = getTestBenefit(t);
         return {
           '#': idx + 1,
-          'Test ID': t.testId,
+          'Test Code': t.testCode || 'NA',
           'Test Name': t.testName || 'NA',
           'Category': t.categoryName || 'NA',
           'Sample Type': t.testType || 'NA',
@@ -367,12 +367,12 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
           'Availability': t.testAvailability === 1 ? 'Active' : 'Disabled',
           'Report Time': t.testReportTime || 'NA',
           'Collection Tube': t.collectionTube || 'NA',
-          'Test Code': t.testCode || 'NA',
           'Method': t.method || 'NA',
           'Schedule': t.schedule || 'NA',
           'Is Package': t.isPackage === 1 ? 'Yes' : 'No',
           'Package Test IDs': t.packageTestIds || 'NA',
           'Description': t.testDescription || 'NA',
+          'Test ID': t.testId,
         };
       });
 
@@ -380,7 +380,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
 
       ws['!cols'] = [
         { wch: 5 },  // #
-        { wch: 10 }, // Test ID
+        { wch: 12 }, // Test Code
         { wch: 34 }, // Test Name
         { wch: 18 }, // Category
         { wch: 14 }, // Sample Type
@@ -393,12 +393,12 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         { wch: 12 }, // Availability
         { wch: 14 }, // Report Time
         { wch: 18 }, // Collection Tube
-        { wch: 12 }, // Test Code
         { wch: 18 }, // Method
         { wch: 12 }, // Schedule
         { wch: 12 }, // Is Package
         { wch: 18 }, // Package Test IDs
         { wch: 38 }, // Description
+        { wch: 10 }, // Test ID
       ];
 
       const wb = XLSX.utils.book_new();
@@ -560,7 +560,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
             <table className="admin-table admin-table-dense">
               <thead>
                 <tr>
-                  <th style={{ width: '70px' }}>Test ID</th>
+                  <th>Test Code</th>
                   <th style={{ minWidth: '220px' }}>Test Name</th>
                   <th>Category</th>
                   <th>Sample Type</th>
@@ -573,7 +573,6 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                   <th>Availability</th>
                   <th>Report Time</th>
                   <th>Tube / Vial</th>
-                  <th>Test Code</th>
                   <th>Method</th>
                   <th>Schedule</th>
                   <th>Package?</th>
@@ -582,6 +581,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                   <th className="th-sticky-actions" style={{ minWidth: '140px' }}>
                     Actions
                   </th>
+                  <th style={{ width: '70px' }}>Test ID</th>
                 </tr>
               </thead>
               <tbody>
@@ -589,9 +589,15 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                   const benefit = getTestBenefit(t);
                   return (
                     <tr key={t.testId}>
-                      {/* 1. Test ID */}
+                      {/* 14. Test Code */}
                       <td>
-                        <strong style={{ color: '#0891b2', fontFamily: 'monospace' }}>#{t.testId}</strong>
+                        {t.testCode ? (
+                          <code style={{ background: '#f1f5f9', padding: '2px 5px', borderRadius: '4px' }}>
+                            {t.testCode}
+                          </code>
+                        ) : (
+                          <span className="na-tag">NA</span>
+                        )}
                       </td>
 
                       {/* 2. Test Name */}
@@ -678,17 +684,6 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                       {/* 13. Collection Tube */}
                       <td>{renderVal(t.collectionTube)}</td>
 
-                      {/* 14. Test Code */}
-                      <td>
-                        {t.testCode ? (
-                          <code style={{ background: '#f1f5f9', padding: '2px 5px', borderRadius: '4px' }}>
-                            {t.testCode}
-                          </code>
-                        ) : (
-                          <span className="na-tag">NA</span>
-                        )}
-                      </td>
-
                       {/* 15. Method */}
                       <td>{renderVal(t.method)}</td>
 
@@ -736,6 +731,11 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                             🗑️ Delete
                           </button>
                         </div>
+                      </td>
+
+                      {/* 1. Test ID */}
+                      <td>
+                        <strong style={{ color: '#0891b2', fontFamily: 'monospace' }}>#{t.testId}</strong>
                       </td>
                     </tr>
                   );
@@ -800,11 +800,17 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                     <label>Category</label>
                     <input
                       type="text"
+                      list="existing-categories-list"
                       className="admin-form-input"
-                      placeholder="e.g. Biochemistry, Hematology, Vitamins"
+                      placeholder="Type new or select existing (e.g. Biochemistry, Hematology, Vitamins)"
                       value={form.categoryName}
                       onChange={(e) => setForm({ ...form, categoryName: e.target.value })}
                     />
+                    <datalist id="existing-categories-list">
+                      {categories.filter((c) => c !== 'ALL').map((c) => (
+                        <option key={c} value={c} />
+                      ))}
+                    </datalist>
                   </div>
                   <div className="admin-form-group">
                     <label>Sample / Test Type</label>
@@ -1163,8 +1169,8 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                 {bulkLoading
                   ? 'Importing Tests…'
                   : selectedFile
-                  ? `Import ${parsedTests.length || ''} Tests`
-                  : 'Select Excel File'}
+                    ? `Import ${parsedTests.length || ''} Tests`
+                    : 'Select Excel File'}
               </button>
             </div>
           </div>

@@ -1,12 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   updateOrderStatus,
   confirmOrderPayment,
   verifyOrderOtp,
   uploadFile,
+  createOrder,
 } from '../services/api';
 
-const AdminOrdersTab = ({ orders = [], agents = [], onRefresh }) => {
+const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], currentLab, onRefresh }) => {
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedOrder, setSelectedOrder] = useState(null);
@@ -28,6 +29,142 @@ const AdminOrdersTab = ({ orders = [], agents = [], onRefresh }) => {
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState('');
   const [actionSuccess, setActionSuccess] = useState('');
+
+  // ─── Book Test for Customer Modal State ─────────────────────────────
+  const [bookModalOpen, setBookModalOpen] = useState(false);
+  const [bookingForm, setBookingForm] = useState({
+    fullname: '',
+    mobile: '',
+    addressDetails: '',
+    collectionType: 'home',
+    slotDate: new Date().toISOString().split('T')[0],
+    slotTime: '09:00 AM - 11:00 AM',
+    slotId: '',
+    paymentMode: 'CASH',
+    paymentStatus: 'PENDING',
+    agentName: '',
+    agentPhone: '',
+  });
+  const [selectedTestsForBooking, setSelectedTestsForBooking] = useState([]);
+  const [testSearchInput, setTestSearchInput] = useState('');
+  const [bookingLoading, setBookingLoading] = useState(false);
+  const [bookingError, setBookingError] = useState('');
+  const [bookingSuccess, setBookingSuccess] = useState('');
+
+  const availableTestsForBooking = useMemo(() => {
+    if (!testSearchInput.trim()) return tests.slice(0, 50);
+    const q = testSearchInput.toLowerCase();
+    return tests.filter(
+      (t) =>
+        (t.testName || '').toLowerCase().includes(q) ||
+        (t.categoryName || '').toLowerCase().includes(q) ||
+        (t.testCode || '').toLowerCase().includes(q)
+    );
+  }, [tests, testSearchInput]);
+
+  const bookingTotalAmount = useMemo(() => {
+    return selectedTestsForBooking.reduce((acc, t) => {
+      const p = parseFloat(t.testDiscountedPrice ?? t.testOriginalPrice ?? 0);
+      return acc + (isNaN(p) ? 0 : p);
+    }, 0);
+  }, [selectedTestsForBooking]);
+
+  const handleOpenBookModal = () => {
+    const defaultTime = slots && slots.length > 0 && slots[0].startTime && slots[0].endTime
+      ? `${slots[0].startTime} - ${slots[0].endTime}`
+      : '09:00 AM - 11:00 AM';
+    setBookingForm({
+      fullname: '',
+      mobile: '',
+      addressDetails: '',
+      collectionType: 'home',
+      slotDate: new Date().toISOString().split('T')[0],
+      slotTime: defaultTime,
+      slotId: slots && slots.length > 0 ? String(slots[0].slotId) : '',
+      paymentMode: 'CASH',
+      paymentStatus: 'PENDING',
+      agentName: '',
+      agentPhone: '',
+    });
+    setSelectedTestsForBooking([]);
+    setTestSearchInput('');
+    setBookingError('');
+    setBookingSuccess('');
+    setBookModalOpen(true);
+  };
+
+  const handleToggleTestForBooking = (test) => {
+    const exists = selectedTestsForBooking.some((t) => t.testId === test.testId);
+    if (exists) {
+      setSelectedTestsForBooking((prev) => prev.filter((t) => t.testId !== test.testId));
+    } else {
+      setSelectedTestsForBooking((prev) => [...prev, test]);
+    }
+  };
+
+  const handleCreateCustomerBooking = async (e) => {
+    e.preventDefault();
+    if (!bookingForm.fullname.trim()) {
+      setBookingError('Customer Full Name is mandatory');
+      return;
+    }
+    const cleanMobile = bookingForm.mobile.trim();
+    if (!cleanMobile || cleanMobile.length < 10) {
+      setBookingError('Please enter a valid 10-digit customer mobile number');
+      return;
+    }
+    if (bookingForm.collectionType === 'home' && !bookingForm.addressDetails.trim()) {
+      setBookingError('Customer address is mandatory for Home Visit collection');
+      return;
+    }
+    if (selectedTestsForBooking.length === 0) {
+      setBookingError('Please select at least one diagnostic test or package');
+      return;
+    }
+
+    setBookingLoading(true);
+    setBookingError('');
+    setBookingSuccess('');
+
+    try {
+      const items = selectedTestsForBooking.map((t) => ({
+        testId: t.testId,
+        testName: t.testName,
+        price: parseFloat(t.testDiscountedPrice ?? t.testOriginalPrice ?? 0),
+      }));
+
+      const payload = {
+        labId: currentLab?.labId || (orders[0]?.labId || 440287),
+        fullname: bookingForm.fullname.trim(),
+        mobile: cleanMobile,
+        addressDetails:
+          bookingForm.addressDetails.trim() ||
+          (bookingForm.collectionType === 'clinic' ? 'Clinical Center Visit' : 'Home Address'),
+        collectionType: bookingForm.collectionType,
+        slotDate: bookingForm.slotDate,
+        slotTime: bookingForm.slotTime,
+        slotId: bookingForm.slotId ? parseInt(bookingForm.slotId) : null,
+        items: items,
+        totalAmount: bookingTotalAmount,
+        paymentMode: bookingForm.paymentMode,
+        paymentStatus: bookingForm.paymentStatus,
+        orderStatus: bookingForm.agentName ? 'BOOKED' : 'PENDING',
+        agentName: bookingForm.agentName || null,
+        agentPhone: bookingForm.agentPhone || null,
+      };
+
+      const res = await createOrder(payload);
+      setBookingSuccess(`🎉 Order #${res.orderId || 'Created'} booked successfully for ${bookingForm.fullname}!`);
+      setTimeout(() => {
+        setBookModalOpen(false);
+        onRefresh();
+      }, 1500);
+    } catch (err) {
+      setBookingError(err.message || 'Failed to book order for customer');
+    } finally {
+      setBookingLoading(false);
+    }
+  };
 
   const filterTabs = [
     'ALL',
@@ -138,7 +275,23 @@ const AdminOrdersTab = ({ orders = [], agents = [], onRefresh }) => {
     setUploadingReport(true);
     setActionError('');
     try {
-      const upRes = await uploadFile(reportFile, 'reports');
+      const originalName = reportFile.name || 'report.pdf';
+      const match = /\.(\w+)$/.exec(originalName);
+      const ext = match ? match[1].toLowerCase() : 'pdf';
+      const customerName = (selectedOrder?.fullname || 'customer')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_|_$/g, '') || 'customer';
+      const orderId = selectedOrder?.orderId || 'order';
+      const custId = selectedOrder?.userId || 'cust';
+      const now = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+      const templateFilename = `report_${orderId}_${customerName}_${custId}_${timestamp}.${ext}`;
+
+      const upRes = await uploadFile(reportFile, 'reports', templateFilename);
       const fileUrl = upRes.url || upRes.fileUrl;
       await updateOrderStatus(
         selectedOrder.orderId,
@@ -180,9 +333,25 @@ const AdminOrdersTab = ({ orders = [], agents = [], onRefresh }) => {
           )}
         </div>
 
-        <button className="btn-admin-action btn-secondary-action" onClick={onRefresh}>
-          🔄 Refresh Orders
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <button
+            className="btn-admin-action"
+            style={{
+              background: '#4f46e5',
+              color: '#ffffff',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              fontWeight: 600,
+            }}
+            onClick={handleOpenBookModal}
+          >
+            <span>➕</span> Book Test for Customer
+          </button>
+          <button className="btn-admin-action btn-secondary-action" onClick={onRefresh}>
+            🔄 Refresh Orders
+          </button>
+        </div>
       </div>
 
       {/* Filter Tabs */}
@@ -754,6 +923,348 @@ const AdminOrdersTab = ({ orders = [], agents = [], onRefresh }) => {
                 </a>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Modal 6: Book Test for Customer Modal ──────────────────────── */}
+      {bookModalOpen && (
+        <div className="admin-modal-overlay" onClick={() => !bookingLoading && setBookModalOpen(false)}>
+          <div
+            className="admin-modal-box"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '720px', maxHeight: '90vh', overflowY: 'auto' }}
+          >
+            <div className="admin-modal-header" style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff' }}>
+              <div>
+                <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>🩺</span> Book Diagnostic Test for Customer
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+                  Enter customer mandatory contact details, pick tests, schedule draw, and create direct order.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !bookingLoading && setBookModalOpen(false)}
+                style={{ background: 'transparent', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: '#64748b' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateCustomerBooking}>
+              <div className="admin-modal-body" style={{ gap: '1rem' }}>
+                {bookingError && (
+                  <div className="admin-alert admin-alert-danger" style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '0.88rem' }}>
+                    ⚠️ {bookingError}
+                  </div>
+                )}
+                {bookingSuccess && (
+                  <div className="admin-alert admin-alert-success" style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#dcfce7', color: '#166534', fontSize: '0.88rem' }}>
+                    {bookingSuccess}
+                  </div>
+                )}
+
+                {/* 1. Customer Mandatory Details */}
+                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.92rem', color: '#1e293b', fontWeight: 700 }}>
+                    1. Customer Mandatory Contact Details
+                  </h4>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '0.75rem' }}>
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+                        Customer Full Name <span style={{ color: '#ef4444' }}>*</span>
+                      </label>
+                      <input
+                        type="text"
+                        className="admin-form-input"
+                        placeholder="e.g. Ramesh Kumar"
+                        value={bookingForm.fullname}
+                        onChange={(e) => setBookingForm({ ...bookingForm, fullname: e.target.value })}
+                        required
+                      />
+                    </div>
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+                        Mobile Number (10 digits) <span style={{ color: '#ef4444' }}>*</span>
+                      </label>
+                      <input
+                        type="tel"
+                        className="admin-form-input"
+                        placeholder="e.g. 9876543210"
+                        maxLength="10"
+                        value={bookingForm.mobile}
+                        onChange={(e) => setBookingForm({ ...bookingForm, mobile: e.target.value.replace(/\D/g, '') })}
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  <div className="admin-form-group" style={{ margin: 0 }}>
+                    <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+                      Customer Address & Landmarks {bookingForm.collectionType === 'home' && <span style={{ color: '#ef4444' }}>*</span>}
+                    </label>
+                    <textarea
+                      className="admin-form-input"
+                      rows="2"
+                      placeholder="Flat/House No., Street, Area, City, Pincode"
+                      value={bookingForm.addressDetails}
+                      onChange={(e) => setBookingForm({ ...bookingForm, addressDetails: e.target.value })}
+                      required={bookingForm.collectionType === 'home'}
+                    />
+                  </div>
+                </div>
+
+                {/* 2. Collection Mode & Scheduling */}
+                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.92rem', color: '#1e293b', fontWeight: 700 }}>
+                    2. Sample Collection & Slot Schedule
+                  </h4>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Collection Mode</label>
+                      <select
+                        className="admin-form-input"
+                        value={bookingForm.collectionType}
+                        onChange={(e) => setBookingForm({ ...bookingForm, collectionType: e.target.value })}
+                      >
+                        <option value="home">🏠 Home Visit Collection</option>
+                        <option value="clinic">🏥 Walk-in Lab/Clinic Visit</option>
+                      </select>
+                    </div>
+
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+                        Date <span style={{ color: '#ef4444' }}>*</span>
+                      </label>
+                      <input
+                        type="date"
+                        className="admin-form-input"
+                        value={bookingForm.slotDate}
+                        onChange={(e) => setBookingForm({ ...bookingForm, slotDate: e.target.value })}
+                        required
+                      />
+                    </div>
+
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Time Slot</label>
+                      {slots && slots.length > 0 ? (
+                        <select
+                          className="admin-form-input"
+                          value={bookingForm.slotId}
+                          onChange={(e) => {
+                            const found = slots.find((s) => String(s.slotId) === e.target.value);
+                            setBookingForm({
+                              ...bookingForm,
+                              slotId: e.target.value,
+                              slotTime: found ? `${found.startTime} - ${found.endTime}` : bookingForm.slotTime,
+                            });
+                          }}
+                        >
+                          {slots.map((s) => (
+                            <option key={s.slotId} value={s.slotId}>
+                              {s.startTime} - {s.endTime}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          className="admin-form-input"
+                          placeholder="e.g. 09:00 AM - 11:00 AM"
+                          value={bookingForm.slotTime}
+                          onChange={(e) => setBookingForm({ ...bookingForm, slotTime: e.target.value })}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Diagnostic Tests Selection */}
+                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                    <h4 style={{ margin: 0, fontSize: '0.92rem', color: '#1e293b', fontWeight: 700 }}>
+                      3. Select Tests / Packages <span style={{ color: '#ef4444' }}>*</span> ({selectedTestsForBooking.length} selected)
+                    </h4>
+                    <span style={{ fontSize: '0.95rem', fontWeight: 800, color: '#16a34a' }}>
+                      Total: ₹{bookingTotalAmount.toFixed(2).replace(/\.00$/, '')}
+                    </span>
+                  </div>
+
+                  {/* Selected Tests Tags */}
+                  {selectedTestsForBooking.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '0.75rem' }}>
+                      {selectedTestsForBooking.map((t) => (
+                        <span
+                          key={t.testId}
+                          style={{
+                            background: '#e0e7ff',
+                            color: '#3730a3',
+                            padding: '4px 8px',
+                            borderRadius: '6px',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                          }}
+                        >
+                          {t.testName} (₹{t.testDiscountedPrice ?? t.testOriginalPrice ?? 0})
+                          <button
+                            type="button"
+                            onClick={() => handleToggleTestForBooking(t)}
+                            style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#4338ca', fontWeight: 'bold' }}
+                          >
+                            ✕
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Search Tests */}
+                  <input
+                    type="text"
+                    className="admin-form-input"
+                    placeholder="Search diagnostic catalog tests by name or category…"
+                    value={testSearchInput}
+                    onChange={(e) => setTestSearchInput(e.target.value)}
+                    style={{ marginBottom: '0.5rem' }}
+                  />
+
+                  {/* Tests List Scrollbox */}
+                  <div style={{ maxHeight: '150px', overflowY: 'auto', border: '1px solid #cbd5e1', borderRadius: '6px', background: '#fff' }}>
+                    {availableTestsForBooking.length === 0 ? (
+                      <div style={{ padding: '0.75rem', textAlign: 'center', color: '#94a3b8', fontSize: '0.85rem' }}>
+                        No matching tests found in catalog.
+                      </div>
+                    ) : (
+                      availableTestsForBooking.map((t) => {
+                        const isChecked = selectedTestsForBooking.some((st) => st.testId === t.testId);
+                        const price = t.testDiscountedPrice ?? t.testOriginalPrice ?? 0;
+                        return (
+                          <div
+                            key={t.testId}
+                            onClick={() => handleToggleTestForBooking(t)}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '8px 12px',
+                              borderBottom: '1px solid #f1f5f9',
+                              cursor: 'pointer',
+                              background: isChecked ? '#f0fdf4' : 'transparent',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {}}
+                                style={{ cursor: 'pointer' }}
+                              />
+                              <div>
+                                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#1e293b' }}>
+                                  {t.testName}
+                                </span>
+                                {t.categoryName && (
+                                  <span style={{ marginLeft: '6px', fontSize: '0.72rem', color: '#64748b' }}>
+                                    ({t.categoryName})
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#0ea5e9' }}>
+                              ₹{price}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. Payment & Phlebotomist Assignment */}
+                <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                  <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.92rem', color: '#1e293b', fontWeight: 700 }}>
+                    4. Payment Mode & Phlebotomist Assignment
+                  </h4>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Payment Method</label>
+                      <select
+                        className="admin-form-input"
+                        value={bookingForm.paymentMode}
+                        onChange={(e) => setBookingForm({ ...bookingForm, paymentMode: e.target.value })}
+                      >
+                        <option value="CASH">💵 Cash on Draw</option>
+                        <option value="ONLINE">💳 Online / UPI</option>
+                      </select>
+                    </div>
+
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Payment Status</label>
+                      <select
+                        className="admin-form-input"
+                        value={bookingForm.paymentStatus}
+                        onChange={(e) => setBookingForm({ ...bookingForm, paymentStatus: e.target.value })}
+                      >
+                        <option value="PENDING">⏳ Payment Pending</option>
+                        <option value="PAID">✅ Payment Collected (Paid)</option>
+                      </select>
+                    </div>
+
+                    <div className="admin-form-group" style={{ margin: 0 }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Assign Phlebotomist</label>
+                      <select
+                        className="admin-form-input"
+                        value={bookingForm.agentPhone}
+                        onChange={(e) => {
+                          const ag = agents.find((a) => a.agentMobileNumber === e.target.value);
+                          setBookingForm({
+                            ...bookingForm,
+                            agentPhone: e.target.value,
+                            agentName: ag ? ag.agentName : '',
+                          });
+                        }}
+                      >
+                        <option value="">Unassigned (Assign Later)</option>
+                        {agents.map((a) => (
+                          <option key={a.agentId || a.agentMobileNumber} value={a.agentMobileNumber}>
+                            {a.agentName} ({a.agentMobileNumber})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="admin-modal-footer" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.9rem', color: '#475569', fontWeight: 600 }}>
+                  Order Total: <strong style={{ color: '#16a34a' }}>₹{bookingTotalAmount.toFixed(2).replace(/\.00$/, '')}</strong>
+                </span>
+                <div style={{ display: 'flex', gap: '0.75rem' }}>
+                  <button
+                    type="button"
+                    className="btn-admin-action btn-secondary-action"
+                    onClick={() => setBookModalOpen(false)}
+                    disabled={bookingLoading}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn-admin-action"
+                    style={{ background: '#4f46e5', color: '#fff', fontWeight: 700, padding: '0.6rem 1.25rem' }}
+                    disabled={bookingLoading}
+                  >
+                    {bookingLoading ? 'Booking Order…' : '✓ Confirm & Create Booking'}
+                  </button>
+                </div>
+              </div>
+            </form>
           </div>
         </div>
       )}
