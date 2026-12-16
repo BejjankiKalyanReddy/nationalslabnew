@@ -13,6 +13,7 @@ import LocationModal from './components/LocationModal';
 import CartDrawer from './components/CartDrawer';
 import BookingModal from './components/BookingModal';
 import Footer from './components/Footer';
+import ReportViewerPage from './components/ReportViewerPage';
 import AdminPage from './admin/AdminPage';
 import './index.css';
 
@@ -56,6 +57,8 @@ const AppContent = () => {
         <Route path="/insurance" element={<InsurancePage />} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/profile" element={<ProfilePage />} />
+        <Route path="/report" element={<ReportViewerPage />} />
+        <Route path="/report/*" element={<ReportViewerPage />} />
         <Route path="/admin" element={<AdminPage />} />
         <Route path="/admin/*" element={<AdminPage />} />
       </Routes>

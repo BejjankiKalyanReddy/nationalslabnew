@@ -1,10 +1,15 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   updateOrderStatus,
   confirmOrderPayment,
   verifyOrderOtp,
   uploadFile,
   createOrder,
+  getAvailableSlots,
+  getAvailableSlotsByDate,
+  getOrderReportSchema,
+  generateOrderReport,
+  LAB_ID,
 } from '../services/api';
 
 const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], currentLab, onRefresh }) => {
@@ -15,6 +20,15 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [rxModalOpen, setRxModalOpen] = useState(false);
   const [otpModalOpen, setOtpModalOpen] = useState(false);
+
+  // Dynamic Lab Report Generator Modal State
+  const [generateModalOpen, setGenerateModalOpen] = useState(false);
+  const [reportSchema, setReportSchema] = useState(null);
+  const [reportValuesByTest, setReportValuesByTest] = useState({});
+  const [schemaLoading, setSchemaLoading] = useState(false);
+  const [generatingReport, setGeneratingReport] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+  const [generateSuccessUrl, setGenerateSuccessUrl] = useState('');
 
   // Assignment form state
   const [assignedAgentName, setAssignedAgentName] = useState('');
@@ -38,7 +52,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     addressDetails: '',
     collectionType: 'home',
     slotDate: new Date().toISOString().split('T')[0],
-    slotTime: '09:00 AM - 11:00 AM',
+    slotTime: '',
     slotId: '',
     paymentMode: 'CASH',
     paymentStatus: 'PENDING',
@@ -50,6 +64,142 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
   const [bookingLoading, setBookingLoading] = useState(false);
   const [bookingError, setBookingError] = useState('');
   const [bookingSuccess, setBookingSuccess] = useState('');
+  const [allAvailableSlots, setAllAvailableSlots] = useState([]);
+  const [dateSlots, setDateSlots] = useState([]);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+
+  const handleOpenGenerateReportModal = async (ord) => {
+    setSelectedOrder(ord);
+    setReportSchema(null);
+    setReportValuesByTest({});
+    setGenerateError('');
+    setGenerateSuccessUrl('');
+    setGenerateModalOpen(true);
+    setSchemaLoading(true);
+    try {
+      const schema = await getOrderReportSchema(ord.orderId);
+      setReportSchema(schema);
+      const initVals = {};
+      (schema?.tests || []).forEach((t) => {
+        initVals[String(t.testId)] = { ...(t.initialValues || {}) };
+      });
+      setReportValuesByTest(initVals);
+    } catch (err) {
+      setGenerateError(err.message || 'Could not load test report templates for this order.');
+    } finally {
+      setSchemaLoading(false);
+    }
+  };
+
+  const handleReportFieldChange = (testId, fieldKey, value) => {
+    const tKey = String(testId);
+    setReportValuesByTest((prev) => ({
+      ...prev,
+      [tKey]: {
+        ...(prev[tKey] || {}),
+        [fieldKey]: value,
+      },
+    }));
+  };
+
+  const handleSubmitGenerateReport = async (e) => {
+    e.preventDefault();
+    if (!selectedOrder) return;
+    setGeneratingReport(true);
+    setGenerateError('');
+    setGenerateSuccessUrl('');
+    try {
+      const res = await generateOrderReport(selectedOrder.orderId, {
+        markCompleted: true,
+        testValues: reportValuesByTest,
+      });
+      setGenerateSuccessUrl(res.reportUrl);
+      onRefresh();
+    } catch (err) {
+      setGenerateError(err.message || 'Failed to generate PDF report');
+    } finally {
+      setGeneratingReport(false);
+    }
+  };
+
+  const activeLabId = currentLab?.labId || orders[0]?.labId || LAB_ID;
+
+  const formatClockTime = (t) => {
+    if (!t) return '';
+    const parts = String(t).split(':');
+    let h = parseInt(parts[0], 10);
+    if (isNaN(h)) return String(t);
+    const m = parts[1] || '00';
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return `${h}:${m} ${ampm}`;
+  };
+
+  const formatSlotLabel = (slot) => {
+    if (!slot) return '';
+    if (slot.startTime && slot.endTime) {
+      return `${formatClockTime(slot.startTime)} - ${formatClockTime(slot.endTime)}`;
+    }
+    return slot.slotTime || 'Operational Window';
+  };
+
+  const availableSlotDates = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    const counts = {};
+    (allAvailableSlots || []).forEach((s) => {
+      if (s.slotDate && s.slotDate >= todayStr) {
+        counts[s.slotDate] = (counts[s.slotDate] || 0) + 1;
+      }
+    });
+    return Object.keys(counts)
+      .sort()
+      .map((date) => ({ date, count: counts[date] }));
+  }, [allAvailableSlots]);
+
+  useEffect(() => {
+    if (!bookModalOpen || !bookingForm.slotDate) return;
+    let cancelled = false;
+
+    const loadDateSlots = async () => {
+      setSlotsLoading(true);
+      try {
+        const res = await getAvailableSlotsByDate(bookingForm.slotDate, activeLabId);
+        if (cancelled) return;
+        const list = (Array.isArray(res) ? res : [])
+          .slice()
+          .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+        setDateSlots(list);
+        setBookingForm((prev) => {
+          if (list.length > 0) {
+            const existing = list.find((s) => String(s.slotId) === String(prev.slotId));
+            const chosen = existing || list[0];
+            return {
+              ...prev,
+              slotId: String(chosen.slotId),
+              slotTime: formatSlotLabel(chosen),
+            };
+          }
+          return {
+            ...prev,
+            slotId: '',
+            slotTime: prev.slotId ? '' : prev.slotTime,
+          };
+        });
+      } catch (err) {
+        if (!cancelled) {
+          console.warn('Error fetching slots for date:', err);
+          setDateSlots([]);
+        }
+      } finally {
+        if (!cancelled) setSlotsLoading(false);
+      }
+    };
+
+    loadDateSlots();
+    return () => {
+      cancelled = true;
+    };
+  }, [bookModalOpen, bookingForm.slotDate, activeLabId]);
 
   const availableTestsForBooking = useMemo(() => {
     if (!testSearchInput.trim()) return tests.slice(0, 50);
@@ -69,18 +219,16 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     }, 0);
   }, [selectedTestsForBooking]);
 
-  const handleOpenBookModal = () => {
-    const defaultTime = slots && slots.length > 0 && slots[0].startTime && slots[0].endTime
-      ? `${slots[0].startTime} - ${slots[0].endTime}`
-      : '09:00 AM - 11:00 AM';
+  const handleOpenBookModal = async () => {
+    const todayStr = new Date().toISOString().split('T')[0];
     setBookingForm({
       fullname: '',
       mobile: '',
       addressDetails: '',
       collectionType: 'home',
-      slotDate: new Date().toISOString().split('T')[0],
-      slotTime: defaultTime,
-      slotId: slots && slots.length > 0 ? String(slots[0].slotId) : '',
+      slotDate: todayStr,
+      slotTime: '',
+      slotId: '',
       paymentMode: 'CASH',
       paymentStatus: 'PENDING',
       agentName: '',
@@ -90,7 +238,23 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     setTestSearchInput('');
     setBookingError('');
     setBookingSuccess('');
+    setDateSlots([]);
     setBookModalOpen(true);
+
+    try {
+      const available = await getAvailableSlots(activeLabId);
+      const list = Array.isArray(available) ? available : [];
+      setAllAvailableSlots(list);
+      const upcomingDates = Array.from(
+        new Set(list.map((s) => s.slotDate).filter((d) => d && d >= todayStr))
+      ).sort();
+      if (upcomingDates.length > 0 && !upcomingDates.includes(todayStr)) {
+        setBookingForm((prev) => ({ ...prev, slotDate: upcomingDates[0] }));
+      }
+    } catch (err) {
+      console.warn('Could not load available backend slots:', err);
+      setAllAvailableSlots([]);
+    }
   };
 
   const handleToggleTestForBooking = (test) => {
@@ -115,6 +279,18 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     }
     if (bookingForm.collectionType === 'home' && !bookingForm.addressDetails.trim()) {
       setBookingError('Customer address is mandatory for Home Visit collection');
+      return;
+    }
+    if (!bookingForm.slotDate) {
+      setBookingError('Please select a collection date');
+      return;
+    }
+    if (dateSlots.length > 0 && !bookingForm.slotId) {
+      setBookingError('Please select an available time slot');
+      return;
+    }
+    if (!bookingForm.slotTime.trim()) {
+      setBookingError('Please enter or select a collection time slot');
       return;
     }
     if (selectedTestsForBooking.length === 0) {
@@ -532,6 +708,17 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                           </button>
                         )}
 
+                        {ord.orderStatus?.toLowerCase() !== 'cancelled' && (
+                          <button
+                            className="btn-table-action"
+                            style={{ background: '#eef2ff', color: '#4338ca', borderColor: '#c7d2fe' }}
+                            onClick={() => handleOpenGenerateReportModal(ord)}
+                            title="Fill test fields from template PDF & generate report with QR"
+                          >
+                            {ord.reportUrl ? '🧪 Edit Report' : '🧪 Generate Report'}
+                          </button>
+                        )}
+
                         {ord.reportUrl && (
                           <a
                             href={ord.reportUrl}
@@ -554,7 +741,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
       </div>
 
       {/* ─── Modal 1: Order Details Modal ───────────────────────────────────── */}
-      {selectedOrder && !assignModalOpen && !reportModalOpen && !rxModalOpen && !otpModalOpen && (
+      {selectedOrder && !assignModalOpen && !reportModalOpen && !rxModalOpen && !otpModalOpen && !generateModalOpen && (
         <div className="admin-modal-overlay" onClick={() => setSelectedOrder(null)}>
           <div className="admin-modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="admin-modal-header">
@@ -929,13 +1116,17 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
 
       {/* ─── Modal 6: Book Test for Customer Modal ──────────────────────── */}
       {bookModalOpen && (
-        <div className="admin-modal-overlay" onClick={() => !bookingLoading && setBookModalOpen(false)}>
+        <div
+          className="admin-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !bookingLoading) setBookModalOpen(false);
+          }}
+        >
           <div
-            className="admin-modal-box"
-            onClick={(e) => e.stopPropagation()}
-            style={{ maxWidth: '720px', maxHeight: '90vh', overflowY: 'auto' }}
+            className="admin-modal-box admin-modal-box--fixed-chrome"
+            style={{ maxWidth: '740px' }}
           >
-            <div className="admin-modal-header" style={{ position: 'sticky', top: 0, zIndex: 10, background: '#fff' }}>
+            <div className="admin-modal-header">
               <div>
                 <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span>🩺</span> Book Diagnostic Test for Customer
@@ -953,7 +1144,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             </div>
 
-            <form onSubmit={handleCreateCustomerBooking}>
+            <form className="admin-modal-form" onSubmit={handleCreateCustomerBooking}>
               <div className="admin-modal-body" style={{ gap: '1rem' }}>
                 {bookingError && (
                   <div className="admin-alert admin-alert-danger" style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '0.88rem' }}>
@@ -1021,7 +1212,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                   <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.92rem', color: '#1e293b', fontWeight: 700 }}>
                     2. Sample Collection & Slot Schedule
                   </h4>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '0.9rem' }}>
                     <div className="admin-form-group" style={{ margin: 0 }}>
                       <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Collection Mode</label>
                       <select
@@ -1036,48 +1227,109 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
 
                     <div className="admin-form-group" style={{ margin: 0 }}>
                       <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
-                        Date <span style={{ color: '#ef4444' }}>*</span>
+                        Collection Date <span style={{ color: '#ef4444' }}>*</span>
                       </label>
                       <input
                         type="date"
                         className="admin-form-input"
                         value={bookingForm.slotDate}
-                        onChange={(e) => setBookingForm({ ...bookingForm, slotDate: e.target.value })}
+                        onChange={(e) => setBookingForm({ ...bookingForm, slotDate: e.target.value, slotId: '', slotTime: '' })}
                         required
                       />
                     </div>
+                  </div>
 
-                    <div className="admin-form-group" style={{ margin: 0 }}>
-                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>Time Slot</label>
-                      {slots && slots.length > 0 ? (
-                        <select
-                          className="admin-form-input"
-                          value={bookingForm.slotId}
-                          onChange={(e) => {
-                            const found = slots.find((s) => String(s.slotId) === e.target.value);
-                            setBookingForm({
-                              ...bookingForm,
-                              slotId: e.target.value,
-                              slotTime: found ? `${found.startTime} - ${found.endTime}` : bookingForm.slotTime,
-                            });
-                          }}
-                        >
-                          {slots.map((s) => (
-                            <option key={s.slotId} value={s.slotId}>
-                              {s.startTime} - {s.endTime}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
+                  {availableSlotDates.length > 0 && (
+                    <div style={{ marginBottom: '0.9rem' }}>
+                      <div style={{ fontSize: '0.76rem', fontWeight: 600, color: '#64748b', marginBottom: '4px' }}>
+                        Dates with Available Slots:
+                      </div>
+                      <div className="admin-date-chips">
+                        {availableSlotDates.slice(0, 7).map((d) => {
+                          const label = new Date(d.date + 'T00:00:00').toLocaleDateString('en-IN', {
+                            day: 'numeric',
+                            month: 'short',
+                          });
+                          const isSelected = bookingForm.slotDate === d.date;
+                          return (
+                            <button
+                              key={d.date}
+                              type="button"
+                              className={`admin-date-chip ${isSelected ? 'selected' : ''}`}
+                              onClick={() =>
+                                setBookingForm((prev) => ({
+                                  ...prev,
+                                  slotDate: d.date,
+                                  slotId: '',
+                                  slotTime: '',
+                                }))
+                              }
+                            >
+                              {label} ({d.count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="admin-form-group" style={{ margin: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <label style={{ fontSize: '0.8rem', fontWeight: 600, color: '#334155' }}>
+                        Available Time Slots <span style={{ color: '#ef4444' }}>*</span>
+                      </label>
+                      {!slotsLoading && dateSlots.length > 0 && (
+                        <span style={{ fontSize: '0.74rem', color: '#059669', fontWeight: 600 }}>
+                          {dateSlots.length} {dateSlots.length === 1 ? 'slot' : 'slots'} available
+                        </span>
+                      )}
+                    </div>
+
+                    {slotsLoading ? (
+                      <div style={{ padding: '0.75rem', borderRadius: '8px', background: '#fff', border: '1px solid #e2e8f0', color: '#64748b', fontSize: '0.84rem' }}>
+                        ⏳ Fetching real-time slots for {bookingForm.slotDate}…
+                      </div>
+                    ) : dateSlots.length > 0 ? (
+                      <div className="admin-slot-grid">
+                        {dateSlots.map((s) => {
+                          const isSelected = String(bookingForm.slotId) === String(s.slotId);
+                          const label = formatSlotLabel(s);
+                          return (
+                            <button
+                              key={s.slotId}
+                              type="button"
+                              className={`admin-slot-card ${isSelected ? 'selected' : ''}`}
+                              onClick={() =>
+                                setBookingForm((prev) => ({
+                                  ...prev,
+                                  slotId: String(s.slotId),
+                                  slotTime: label,
+                                }))
+                              }
+                            >
+                              <span className="admin-slot-time">🕒 {label}</span>
+                              <span className="admin-slot-meta">
+                                {isSelected ? '✓ Selected' : `Available • Max ${s.maxBookings || 1}`}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '0.75rem', borderRadius: '8px', background: '#fff', border: '1px dashed #cbd5e1' }}>
+                        <span style={{ fontSize: '0.8rem', color: '#b45309', fontWeight: 600 }}>
+                          ⚠️ No backend slots available for {bookingForm.slotDate}. Pick another date above or enter a custom walk-in time:
+                        </span>
                         <input
                           type="text"
                           className="admin-form-input"
                           placeholder="e.g. 09:00 AM - 11:00 AM"
                           value={bookingForm.slotTime}
-                          onChange={(e) => setBookingForm({ ...bookingForm, slotTime: e.target.value })}
+                          onChange={(e) => setBookingForm({ ...bookingForm, slotId: '', slotTime: e.target.value })}
+                          required
                         />
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1263,6 +1515,202 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                     {bookingLoading ? 'Booking Order…' : '✓ Confirm & Create Booking'}
                   </button>
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ─── Modal 7: Dynamic Lab Report Generator (Template PDF + QR) ────── */}
+      {generateModalOpen && selectedOrder && (
+        <div
+          className="admin-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !generatingReport) {
+              setGenerateModalOpen(false);
+            }
+          }}
+        >
+          <div className="admin-modal-box admin-modal-box--fixed-chrome" style={{ maxWidth: '780px' }}>
+            <div className="admin-modal-header">
+              <div>
+                <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span>🧪</span> Generate Lab Report PDF — Order #{selectedOrder.orderId}
+                </h3>
+                <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+                  Enter diagnostic test field values. Output matches each test&apos;s Template PDF with an embedded QR verification link.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !generatingReport && setGenerateModalOpen(false)}
+                style={{ background: 'transparent', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: '#64748b' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <form className="admin-modal-form" onSubmit={handleSubmitGenerateReport}>
+              <div className="admin-modal-body" style={{ gap: '1rem' }}>
+                {generateError && (
+                  <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '0.88rem' }}>
+                    ⚠️ {generateError}
+                  </div>
+                )}
+
+                {generateSuccessUrl && (
+                  <div style={{ padding: '0.85rem 1rem', borderRadius: '10px', background: '#dcfce7', border: '1px solid #86efac', color: '#166534', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                      ✅ Report PDF with QR verification generated & published!
+                    </span>
+                    <a
+                      href={generateSuccessUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn-admin-action"
+                      style={{ background: '#15803d', color: '#fff', textDecoration: 'none', padding: '6px 12px', fontSize: '0.82rem' }}
+                    >
+                      Open / Download PDF ↗
+                    </a>
+                  </div>
+                )}
+
+                {/* Patient Summary Bar */}
+                <div style={{ background: '#f8fafc', padding: '0.85rem 1rem', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', fontSize: '0.84rem' }}>
+                  <div><span style={{ color: '#64748b' }}>Patient:</span> <strong>{selectedOrder.fullname}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Mobile:</span> <strong>{selectedOrder.mobile}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Date:</span> <strong>{selectedOrder.slotDate}</strong></div>
+                  <div><span style={{ color: '#64748b' }}>Order ID:</span> <strong>#{selectedOrder.orderId}</strong></div>
+                </div>
+
+                {schemaLoading ? (
+                  <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>
+                    Loading test templates & report fields…
+                  </div>
+                ) : (
+                  <>
+                    {(reportSchema?.tests || []).map((testItem) => {
+                      const tIdKey = String(testItem.testId);
+                      const vals = reportValuesByTest[tIdKey] || {};
+                      return (
+                        <div
+                          key={tIdKey}
+                          style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '6px' }}>
+                            <h4 style={{ margin: 0, fontSize: '0.94rem', color: '#0f172a', fontWeight: 700 }}>
+                              🔬 {testItem.testName}
+                            </h4>
+                            {testItem.hasTemplate ? (
+                              <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#059669', background: '#d1fae5', padding: '3px 8px', borderRadius: '999px' }}>
+                                Template Ready ({(testItem.fields || []).length} fields)
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#b45309', background: '#fef3c7', padding: '3px 8px', borderRadius: '999px' }}>
+                                No Template Uploaded
+                              </span>
+                            )}
+                          </div>
+
+                          {!testItem.hasTemplate ? (
+                            <div style={{ padding: '0.75rem', background: '#fff', borderRadius: '8px', border: '1px dashed #cbd5e1', fontSize: '0.83rem', color: '#64748b' }}>
+                              No Template PDF is configured for <strong>{testItem.testName}</strong>. Upload a Template PDF in <strong>Diagnostic Catalog → Template</strong> to enter fields here.
+                            </div>
+                          ) : (testItem.fields || []).length === 0 ? (
+                            <div style={{ padding: '0.75rem', background: '#fff', borderRadius: '8px', border: '1px dashed #cbd5e1', fontSize: '0.83rem', color: '#64748b' }}>
+                              Template PDF exists with 0 fields (QR verification stamp will still be applied to the PDF).
+                            </div>
+                          ) : (
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
+                              {testItem.fields.map((f) => {
+                                const val = vals[f.fieldKey] ?? '';
+                                return (
+                                  <div
+                                    key={f.fieldKey}
+                                    className="admin-form-group"
+                                    style={{ margin: 0, gridColumn: f.fieldType === 'textarea' ? '1 / -1' : undefined }}
+                                  >
+                                    <label style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155', display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                                      <span>
+                                        {f.label || f.fieldKey}
+                                        {f.unit ? ` (${f.unit})` : ''}
+                                      </span>
+                                      {f.normalRange && (
+                                        <span style={{ color: '#64748b', fontWeight: 500, fontSize: '0.72rem' }}>
+                                          Ref: {f.normalRange}
+                                        </span>
+                                      )}
+                                    </label>
+                                    {f.fieldType === 'checkbox' ? (
+                                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#fff', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: 500, fontSize: '0.86rem', cursor: 'pointer' }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={val === true || val === 'true' || val === 'yes' || val === '1'}
+                                          onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.checked ? 'true' : 'false')}
+                                        />
+                                        Checked
+                                      </label>
+                                    ) : f.fieldType === 'select' && Array.isArray(f.options) && f.options.length > 0 ? (
+                                      <select
+                                        className="admin-form-input"
+                                        value={val}
+                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                      >
+                                        <option value="">Select…</option>
+                                        {f.options.map((opt) => (
+                                          <option key={opt} value={opt}>{opt}</option>
+                                        ))}
+                                      </select>
+                                    ) : f.fieldType === 'textarea' ? (
+                                      <textarea
+                                        className="admin-form-input"
+                                        rows="2"
+                                        value={val}
+                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                        placeholder={`Enter ${f.label || f.fieldKey}`}
+                                      />
+                                    ) : (
+                                      <input
+                                        type="text"
+                                        className="admin-form-input"
+                                        value={val}
+                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                        placeholder={`Enter ${f.label || f.fieldKey}`}
+                                      />
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    <div style={{ padding: '0.65rem 0.9rem', borderRadius: '8px', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', fontSize: '0.82rem', fontWeight: 600 }}>
+                      ✓ Publishing automatically marks this order as <strong>COMPLETED</strong> and embeds the QR code linking to NationalsLab.
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="admin-modal-footer">
+                <button
+                  type="button"
+                  className="btn-admin-action btn-secondary-action"
+                  onClick={() => setGenerateModalOpen(false)}
+                  disabled={generatingReport}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  className="btn-admin-action"
+                  style={{ background: '#4f46e5', color: '#fff', fontWeight: 700, padding: '0.6rem 1.25rem' }}
+                  disabled={generatingReport || schemaLoading || !(reportSchema?.tests || []).some((t) => t.hasTemplate)}
+                >
+                  {generatingReport ? 'Generating PDF + QR…' : '🧪 Generate & Publish PDF Report'}
+                </button>
               </div>
             </form>
           </div>

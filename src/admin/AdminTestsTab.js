@@ -1,6 +1,19 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
-import { createTest, updateTest, deleteTest, bulkUploadTests, LAB_ID } from '../services/api';
+import {
+  createTest,
+  updateTest,
+  deleteTest,
+  bulkUploadTests,
+  uploadReportTemplate,
+  getReportTemplateByTest,
+  getReportTemplatesByLab,
+  updateReportTemplateFields,
+  deleteReportTemplate,
+  rescanReportTemplate,
+  getTemplatePreviewUrl,
+  LAB_ID,
+} from '../services/api';
 
 const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
   const [searchTerm, setSearchTerm] = useState('');
@@ -18,6 +31,250 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
   const [bulkError, setBulkError] = useState('');
   const [bulkSuccess, setBulkSuccess] = useState('');
   const fileInputRef = useRef(null);
+
+  // Report Template PDF State
+  const [templateMap, setTemplateMap] = useState({});
+  const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [templateTargetTest, setTemplateTargetTest] = useState(null);
+  const [templateData, setTemplateData] = useState(null);
+  const [templateFields, setTemplateFields] = useState([]);
+  const [templateQrConfig, setTemplateQrConfig] = useState({ enabled: true, page: 1, x: 493, y: 738, size: 74 });
+  const [templateLoading, setTemplateLoading] = useState(false);
+  const [templateUploading, setTemplateUploading] = useState(false);
+  const [templateSaving, setTemplateSaving] = useState(false);
+  const [templateError, setTemplateError] = useState('');
+  const [templateSuccess, setTemplateSuccess] = useState('');
+  const [previewPage, setPreviewPage] = useState(1);
+  const [previewCacheBust, setPreviewCacheBust] = useState(Date.now());
+  const [placementTarget, setPlacementTarget] = useState({ type: 'none', fieldIndex: -1 });
+  const [showVisualEditor, setShowVisualEditor] = useState(true);
+  const templatePdfInputRef = useRef(null);
+
+  const activeLabId = currentLab?.labId || LAB_ID;
+
+  const refreshTemplateSummaries = async () => {
+    try {
+      const list = await getReportTemplatesByLab(activeLabId);
+      const map = {};
+      (Array.isArray(list) ? list : []).forEach((item) => {
+        map[item.testId] = item;
+      });
+      setTemplateMap(map);
+    } catch (err) {
+      console.warn('Could not load report template summaries:', err);
+    }
+  };
+
+  useEffect(() => {
+    refreshTemplateSummaries();
+  }, [activeLabId]);
+
+  const handleOpenTemplateModal = async (t) => {
+    setTemplateTargetTest(t);
+    setTemplateData(null);
+    setTemplateFields([]);
+    setTemplateError('');
+    setTemplateSuccess('');
+    setPreviewPage(1);
+    setPreviewCacheBust(Date.now());
+    setPlacementTarget({ type: 'none', fieldIndex: -1 });
+    setShowVisualEditor(true);
+    setTemplateModalOpen(true);
+    setTemplateLoading(true);
+    try {
+      const res = await getReportTemplateByTest(t.testId);
+      if (res && res.exists) {
+        setTemplateData(res);
+        setTemplateFields(Array.isArray(res.fields) ? res.fields : []);
+        if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
+      }
+    } catch (err) {
+      setTemplateError(err.message || 'Could not load template details');
+    } finally {
+      setTemplateLoading(false);
+    }
+  };
+
+  const handleUploadTemplatePdf = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file || !templateTargetTest) return;
+    if (file.type && file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
+      setTemplateError('Please upload a valid .pdf file');
+      return;
+    }
+
+    setTemplateUploading(true);
+    setTemplateError('');
+    setTemplateSuccess('');
+    try {
+      const res = await uploadReportTemplate(templateTargetTest.testId, file);
+      setTemplateData(res);
+      const fields = Array.isArray(res.fields) ? res.fields : [];
+      setTemplateFields(fields);
+      if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
+      setPreviewPage(1);
+      setPreviewCacheBust(Date.now());
+      setPlacementTarget({ type: 'none', fieldIndex: -1 });
+      setTemplateSuccess(
+        fields.length > 0
+          ? `✅ Template PDF uploaded & ${fields.length} AcroForm field(s) extracted automatically!`
+          : '✅ Static Template PDF uploaded! Click "Add Field" and click anywhere on the PDF preview below to place fields & QR.'
+      );
+      refreshTemplateSummaries();
+    } catch (err) {
+      setTemplateError(err.message || 'Failed to inspect & upload template PDF');
+    } finally {
+      setTemplateUploading(false);
+      if (templatePdfInputRef.current) templatePdfInputRef.current.value = '';
+    }
+  };
+
+  const handleAddCustomTemplateField = () => {
+    const nextIdx = templateFields.length + 1;
+    setTemplateFields((prev) => [
+      ...prev,
+      {
+        fieldKey: `param_${nextIdx}`,
+        label: `Parameter ${nextIdx}`,
+        fieldType: 'text',
+        source: 'coordinate',
+        page: previewPage,
+        x: '',
+        y: '',
+        fontSize: 10,
+        unit: '',
+        normalRange: '',
+        autoFillSource: '',
+      },
+    ]);
+    setShowVisualEditor(true);
+    setPlacementTarget({ type: 'field', fieldIndex: templateFields.length });
+  };
+
+  const handlePdfPreviewClick = (e) => {
+    if (!templateData?.exists || placementTarget.type === 'none') return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    const pageW = templateData.pageWidth || 595;
+    const pageH = templateData.pageHeight || 842;
+    const clickX = ((e.clientX - rect.left) / rect.width) * pageW;
+    const clickY = ((e.clientY - rect.top) / rect.height) * pageH;
+
+    if (placementTarget.type === 'field' && placementTarget.fieldIndex >= 0) {
+      const idx = placementTarget.fieldIndex;
+      setTemplateFields((prev) =>
+        prev.map((f, i) =>
+          i === idx
+            ? {
+                ...f,
+                page: previewPage,
+                x: Math.round(clickX),
+                y: Math.round(clickY),
+                source: f.source === 'acroform' ? 'coordinate' : (f.source || 'coordinate'),
+              }
+            : f
+        )
+      );
+      setPlacementTarget({ type: 'none', fieldIndex: -1 });
+    } else if (placementTarget.type === 'qr') {
+      const qrSize = parseFloat(templateQrConfig.size) || 74;
+      setTemplateQrConfig((prev) => ({
+        ...prev,
+        enabled: true,
+        page: previewPage,
+        x: Math.max(8, Math.round(clickX - qrSize / 2)),
+        y: Math.max(8, Math.round(clickY - qrSize / 2)),
+      }));
+      setPlacementTarget({ type: 'none', fieldIndex: -1 });
+    }
+  };
+
+  const handleUpdateFieldItem = (idx, patch) => {
+    setTemplateFields((prev) => prev.map((f, i) => (i === idx ? { ...f, ...patch } : f)));
+  };
+
+  const handleRemoveFieldItem = (idx) => {
+    setTemplateFields((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleSaveTemplateConfig = async () => {
+    if (!templateTargetTest || !templateData?.exists) return;
+    setTemplateSaving(true);
+    setTemplateError('');
+    setTemplateSuccess('');
+    try {
+      const cleanedFields = templateFields.map((f) => ({
+        ...f,
+        page: parseInt(f.page, 10) || 1,
+        fontSize: parseFloat(f.fontSize) || 10,
+        x: f.x === '' || f.x === null || f.x === undefined ? null : parseFloat(f.x),
+        y: f.y === '' || f.y === null || f.y === undefined ? null : parseFloat(f.y),
+      }));
+      const res = await updateReportTemplateFields(templateTargetTest.testId, {
+        fields: cleanedFields,
+        qrConfig: {
+          ...templateQrConfig,
+          page: parseInt(templateQrConfig.page, 10) || 1,
+          x: parseFloat(templateQrConfig.x) || 0,
+          y: parseFloat(templateQrConfig.y) || 0,
+          size: parseFloat(templateQrConfig.size) || 74,
+        },
+      });
+      setTemplateData(res);
+      setTemplateFields(Array.isArray(res.fields) ? res.fields : []);
+      if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
+      setTemplateSuccess('✅ Template fields & QR settings saved!');
+      refreshTemplateSummaries();
+    } catch (err) {
+      setTemplateError(err.message || 'Failed to save template configuration');
+    } finally {
+      setTemplateSaving(false);
+    }
+  };
+
+  const handleDeleteTemplateConfig = async () => {
+    if (!templateTargetTest) return;
+    if (!window.confirm(`Remove the PDF report template for "${templateTargetTest.testName}"?`)) return;
+    setTemplateSaving(true);
+    setTemplateError('');
+    try {
+      await deleteReportTemplate(templateTargetTest.testId);
+      setTemplateData(null);
+      setTemplateFields([]);
+      setTemplateSuccess('Template removed.');
+      refreshTemplateSummaries();
+    } catch (err) {
+      setTemplateError(err.message || 'Failed to remove template');
+    } finally {
+      setTemplateSaving(false);
+    }
+  };
+
+  const handleRescanTemplatePdf = async () => {
+    if (!templateTargetTest) return;
+    setTemplateUploading(true);
+    setTemplateError('');
+    setTemplateSuccess('');
+    try {
+      const res = await rescanReportTemplate(templateTargetTest.testId);
+      setTemplateData(res);
+      const fields = Array.isArray(res.fields) ? res.fields : [];
+      setTemplateFields(fields);
+      if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
+      setPreviewCacheBust(Date.now());
+      setTemplateSuccess(
+        fields.length > 0
+          ? `🔍 Re-scanned PDF and detected ${fields.length} field(s) automatically!`
+          : 'Re-scan finished: no structured text/form fields found. Add custom fields and click PDF to place.'
+      );
+      refreshTemplateSummaries();
+    } catch (err) {
+      setTemplateError(err.message || 'Failed to re-scan template PDF');
+    } finally {
+      setTemplateUploading(false);
+    }
+  };
 
   const initialForm = {
     testName: '',
@@ -717,6 +974,18 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                       <td className="td-sticky-actions">
                         <div style={{ display: 'flex', gap: '6px', justifyContent: 'center' }}>
                           <button
+                            className="btn-table-action"
+                            style={{
+                              background: templateMap[t.testId] ? '#dcfce7' : '#eef2ff',
+                              color: templateMap[t.testId] ? '#15803d' : '#4338ca',
+                              border: `1px solid ${templateMap[t.testId] ? '#86efac' : '#c7d2fe'}`,
+                            }}
+                            onClick={() => handleOpenTemplateModal(t)}
+                            title="Upload PDF Report Template & configure report fields"
+                          >
+                            📄 {templateMap[t.testId] ? `Template (${templateMap[t.testId].fieldCount || 0})` : 'Template'}
+                          </button>
+                          <button
                             className="btn-table-edit"
                             onClick={() => handleOpenEdit(t)}
                             title="Edit test details"
@@ -1172,6 +1441,603 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                     ? `Import ${parsedTests.length || ''} Tests`
                     : 'Select Excel File'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Report Template PDF & Auto-Fields Modal */}
+      {templateModalOpen && templateTargetTest && (
+        <div
+          className="admin-modal-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !templateUploading && !templateSaving) {
+              setTemplateModalOpen(false);
+            }
+          }}
+        >
+          <div
+            className="admin-modal-box admin-modal-box--fixed-chrome"
+            style={{ maxWidth: '880px' }}
+          >
+            <div className="admin-modal-header">
+              <div>
+                <h3>📄 Report Template PDF — {templateTargetTest.testName}</h3>
+                <p style={{ margin: '4px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+                  Upload a fillable PDF template (auto-extracts fields) or static PDF + configure result fields & QR verification box.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTemplateModalOpen(false)}
+                style={{ background: 'transparent', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: '#64748b' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="admin-modal-body" style={{ gap: '1rem' }}>
+              {templateError && (
+                <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#fee2e2', color: '#991b1b', fontSize: '0.88rem' }}>
+                  ⚠️ {templateError}
+                </div>
+              )}
+              {templateSuccess && (
+                <div style={{ padding: '0.75rem 1rem', borderRadius: '8px', background: '#dcfce7', color: '#166534', fontSize: '0.88rem' }}>
+                  {templateSuccess}
+                </div>
+              )}
+
+              {templateLoading ? (
+                <div style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>
+                  Loading report template configuration…
+                </div>
+              ) : (
+                <>
+                  {/* Upload PDF Box */}
+                  <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+                    <div>
+                      <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
+                        {templateData?.exists ? '✅ Template PDF Configured' : 'Upload Test Report Template PDF'}
+                      </div>
+                      <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '4px' }}>
+                        {templateData?.exists
+                          ? `${templateData.pageCount || 1} page(s) • ${Math.round(templateData.pageWidth || 595)} × ${Math.round(templateData.pageHeight || 842)} pt • ${templateData.hasAcroform ? 'AcroForm Fields Detected' : 'Static PDF Mode'}`
+                          : 'Supports fillable PDF forms (AcroForm) with instant field extraction or static PDFs.'}
+                      </div>
+                      {templateData?.templatePdfUrl && (
+                        <a
+                          href={templateData.templatePdfUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ display: 'inline-block', marginTop: '6px', fontSize: '0.82rem', fontWeight: 600, color: '#0891b2' }}
+                        >
+                          View Uploaded Template PDF ↗
+                        </a>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <input
+                        ref={templatePdfInputRef}
+                        type="file"
+                        accept="application/pdf"
+                        onChange={handleUploadTemplatePdf}
+                        style={{ display: 'none' }}
+                      />
+                      <button
+                        type="button"
+                        className="btn-admin-action btn-primary-action"
+                        disabled={templateUploading}
+                        onClick={() => templatePdfInputRef.current?.click()}
+                      >
+                        {templateUploading
+                          ? 'Inspecting PDF…'
+                          : templateData?.exists
+                            ? '🔄 Replace Template PDF'
+                            : '📤 Upload Template PDF'}
+                      </button>
+                      {templateData?.exists && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn-admin-action btn-secondary-action"
+                            disabled={templateUploading || templateSaving}
+                            onClick={handleRescanTemplatePdf}
+                            title="Re-scan uploaded PDF for AcroForm, header fields, and result tables"
+                          >
+                            🔍 Re-Scan Fields
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-admin-action"
+                            style={{ background: '#fee2e2', color: '#dc2626', border: '1px solid #fca5a5' }}
+                            disabled={templateSaving}
+                            onClick={handleDeleteTemplateConfig}
+                          >
+                            Remove
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Fields & Visual Click-to-Place Editor */}
+                  {templateData?.exists && (
+                    <>
+                      {/* Interactive Visual PDF Click-to-Place Editor */}
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', flexWrap: 'wrap', gap: '8px' }}>
+                          <div>
+                            <h4 style={{ margin: 0, fontSize: '0.92rem', color: '#1e293b' }}>
+                              🖼️ Visual PDF Layout &amp; Click-to-Place Editor
+                            </h4>
+                            <span style={{ fontSize: '0.77rem', color: '#64748b' }}>
+                              Works with both AcroForm PDFs and flat/static PDFs (Canva/Word). Click &quot;📍 Place&quot; on any field or QR, then click on the PDF below.
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            {(templateData.pageCount || 1) > 1 && (
+                              <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                                <button
+                                  type="button"
+                                  className="admin-date-chip"
+                                  disabled={previewPage <= 1}
+                                  onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                                >
+                                  ◀
+                                </button>
+                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155' }}>
+                                  Page {previewPage} / {templateData.pageCount}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="admin-date-chip"
+                                  disabled={previewPage >= (templateData.pageCount || 1)}
+                                  onClick={() => setPreviewPage((p) => Math.min(templateData.pageCount || 1, p + 1))}
+                                >
+                                  ▶
+                                </button>
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              className="admin-date-chip"
+                              onClick={() => setShowVisualEditor((v) => !v)}
+                            >
+                              {showVisualEditor ? 'Hide Preview' : 'Show Visual PDF Preview'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {placementTarget.type !== 'none' && (
+                          <div style={{ marginBottom: '0.65rem', padding: '0.6rem 0.9rem', borderRadius: '8px', background: '#eef2ff', border: '1px solid #6366f1', color: '#3730a3', fontSize: '0.83rem', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span>
+                              🎯 Click anywhere on the PDF page below to place{' '}
+                              {placementTarget.type === 'qr'
+                                ? 'the Verification QR Code'
+                                : `"${templateFields[placementTarget.fieldIndex]?.label || templateFields[placementTarget.fieldIndex]?.fieldKey || 'Field'}"`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPlacementTarget({ type: 'none', fieldIndex: -1 })}
+                              style={{ background: '#fff', border: '1px solid #a5b4fc', borderRadius: '6px', padding: '3px 8px', cursor: 'pointer', fontSize: '0.76rem', color: '#4338ca', fontWeight: 700 }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+
+                        {showVisualEditor && (
+                          <div style={{ display: 'flex', justifyContent: 'center', background: '#e2e8f0', padding: '0.75rem', borderRadius: '8px', overflow: 'auto', maxHeight: '420px' }}>
+                            <div
+                              onClick={handlePdfPreviewClick}
+                              style={{
+                                position: 'relative',
+                                width: '100%',
+                                maxWidth: '520px',
+                                cursor: placementTarget.type !== 'none' ? 'crosshair' : 'default',
+                                boxShadow: '0 8px 24px rgba(15, 23, 42, 0.18)',
+                                background: '#fff',
+                                userSelect: 'none',
+                              }}
+                            >
+                              <img
+                                src={getTemplatePreviewUrl(templateTargetTest.testId, previewPage, previewCacheBust)}
+                                alt={`Template Page ${previewPage}`}
+                                style={{ display: 'block', width: '100%', height: 'auto', pointerEvents: 'none' }}
+                              />
+
+                              {/* Placed Field Pins */}
+                              {templateFields.map((f, idx) => {
+                                const fPage = parseInt(f.page, 10) || 1;
+                                const fx = parseFloat(f.x);
+                                const fy = parseFloat(f.y);
+                                if (fPage !== previewPage || isNaN(fx) || isNaN(fy)) return null;
+                                const leftPct = (fx / (templateData.pageWidth || 595)) * 100;
+                                const topPct = (fy / (templateData.pageHeight || 842)) * 100;
+                                const isPlacingThis = placementTarget.type === 'field' && placementTarget.fieldIndex === idx;
+                                return (
+                                  <button
+                                    key={`pin_${f.fieldKey}_${idx}`}
+                                    type="button"
+                                    onClick={(ev) => {
+                                      ev.stopPropagation();
+                                      setPlacementTarget({ type: 'field', fieldIndex: idx });
+                                    }}
+                                    title="Click to reposition this field"
+                                    style={{
+                                      position: 'absolute',
+                                      left: `${leftPct}%`,
+                                      top: `${topPct}%`,
+                                      background: isPlacingThis ? '#4f46e5' : 'rgba(14, 165, 233, 0.9)',
+                                      color: '#fff',
+                                      border: '1px solid #fff',
+                                      borderRadius: '4px',
+                                      padding: '1px 5px',
+                                      fontSize: '10px',
+                                      fontWeight: 700,
+                                      whiteSpace: 'nowrap',
+                                      cursor: 'pointer',
+                                      boxShadow: '0 1px 4px rgba(0,0,0,0.25)',
+                                    }}
+                                  >
+                                    {f.label || f.fieldKey}
+                                  </button>
+                                );
+                              })}
+
+                              {/* QR Placement Box Overlay */}
+                              {templateQrConfig.enabled !== false && (parseInt(templateQrConfig.page, 10) || 1) === previewPage && (
+                                <div
+                                  onClick={(ev) => {
+                                    ev.stopPropagation();
+                                    setPlacementTarget({ type: 'qr', fieldIndex: -1 });
+                                  }}
+                                  title="Click to reposition QR Code"
+                                  style={{
+                                    position: 'absolute',
+                                    left: `${((parseFloat(templateQrConfig.x) || 493) / (templateData.pageWidth || 595)) * 100}%`,
+                                    top: `${((parseFloat(templateQrConfig.y) || 738) / (templateData.pageHeight || 842)) * 100}%`,
+                                    width: `${((parseFloat(templateQrConfig.size) || 74) / (templateData.pageWidth || 595)) * 100}%`,
+                                    height: `${((parseFloat(templateQrConfig.size) || 74) / (templateData.pageHeight || 842)) * 100}%`,
+                                    border: '2px dashed #10b981',
+                                    background: 'rgba(16, 185, 129, 0.18)',
+                                    borderRadius: '4px',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: '#065f46',
+                                    fontSize: '10px',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  QR
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
+                          <div>
+                            <h4 style={{ margin: 0, fontSize: '0.92rem', color: '#1e293b' }}>
+                              Report Fields ({templateFields.length})
+                            </h4>
+                            <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                              Fields marked with an Auto-Fill Source populate automatically from order/patient data.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-admin-action btn-secondary-action"
+                            onClick={handleAddCustomTemplateField}
+                            style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                          >
+                            ➕ Add Field &amp; Place
+                          </button>
+                        </div>
+
+                        {templateFields.length === 0 ? (
+                          <div style={{ padding: '1rem', textAlign: 'center', background: '#fff', borderRadius: '8px', border: '1px dashed #cbd5e1', color: '#64748b', fontSize: '0.84rem' }}>
+                            No fields configured yet. Click <strong>&quot;Add Field &amp; Place&quot;</strong> above, then click on the PDF preview to place fields for test values.
+                          </div>
+                        ) : (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            {templateFields.map((f, idx) => {
+                              const isPlacing = placementTarget.type === 'field' && placementTarget.fieldIndex === idx;
+                              return (
+                                <div
+                                  key={`${f.fieldKey}_${idx}`}
+                                  style={{
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '6px',
+                                    background: isPlacing ? '#eef2ff' : '#fff',
+                                    padding: '10px',
+                                    borderRadius: '8px',
+                                    border: isPlacing ? '1.5px solid #4f46e5' : '1px solid #e2e8f0',
+                                  }}
+                                >
+                                  {/* Row 1: Identity, Label, Type, Auto-Fill, Actions */}
+                                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1.25fr 0.75fr 1fr auto auto', gap: '6px', alignItems: 'center' }}>
+                                    <input
+                                      type="text"
+                                      className="admin-form-input"
+                                      style={{ padding: '6px 8px', fontSize: '0.8rem', minWidth: 0 }}
+                                      placeholder="Field Key"
+                                      value={f.fieldKey || ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { fieldKey: e.target.value })}
+                                      title="PDF Field Name / Key"
+                                    />
+                                    <input
+                                      type="text"
+                                      className="admin-form-input"
+                                      style={{ padding: '6px 8px', fontSize: '0.8rem', minWidth: 0 }}
+                                      placeholder="Display Label"
+                                      value={f.label || ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { label: e.target.value })}
+                                      title="Label shown in Admin Form"
+                                    />
+                                    <select
+                                      className="admin-form-input"
+                                      style={{ padding: '6px 8px', fontSize: '0.8rem', minWidth: 0 }}
+                                      value={f.fieldType || 'text'}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { fieldType: e.target.value })}
+                                      title="Input Type"
+                                    >
+                                      <option value="text">Text</option>
+                                      <option value="textarea">Notes</option>
+                                      <option value="checkbox">Checkbox</option>
+                                    </select>
+                                    <select
+                                      className="admin-form-input"
+                                      style={{ padding: '6px 8px', fontSize: '0.8rem', minWidth: 0 }}
+                                      value={f.autoFillSource || ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { autoFillSource: e.target.value })}
+                                      title="Auto-fill from Order/Patient"
+                                    >
+                                      <option value="">Manual Input</option>
+                                      <option value="patient_name">Patient Name</option>
+                                      <option value="mobile">Mobile</option>
+                                      <option value="order_id">Order ID</option>
+                                      <option value="date">Order Date</option>
+                                      <option value="collection_type">Collection Type</option>
+                                      <option value="lab_name">Lab Name</option>
+                                      <option value="test_name">Test Name</option>
+                                      <option value="address">Address</option>
+                                    </select>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setShowVisualEditor(true);
+                                        setPreviewPage(parseInt(f.page, 10) || 1);
+                                        setPlacementTarget(isPlacing ? { type: 'none', fieldIndex: -1 } : { type: 'field', fieldIndex: idx });
+                                      }}
+                                      style={{
+                                        background: isPlacing ? '#4f46e5' : '#e0f2fe',
+                                        color: isPlacing ? '#fff' : '#0369a1',
+                                        border: 'none',
+                                        borderRadius: '6px',
+                                        padding: '6px 10px',
+                                        cursor: 'pointer',
+                                        fontWeight: 700,
+                                        fontSize: '0.75rem',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                      title="Click PDF preview to place this field"
+                                    >
+                                      {isPlacing ? 'Click PDF…' : '📍 Place'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveFieldItem(idx)}
+                                      style={{ background: '#fee2e2', color: '#dc2626', border: 'none', borderRadius: '6px', padding: '6px 9px', cursor: 'pointer', fontWeight: 700 }}
+                                      title="Delete field"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+
+                                  {/* Row 2: Unit, Normal Range, Page, X, Y, Sample Masking */}
+                                  <div style={{ display: 'grid', gridTemplateColumns: '0.8fr 1.2fr 0.45fr 0.55fr 0.55fr auto', gap: '6px', alignItems: 'center' }}>
+                                    <input
+                                      type="text"
+                                      className="admin-form-input"
+                                      style={{ padding: '5px 8px', fontSize: '0.76rem', minWidth: 0 }}
+                                      placeholder="Unit (e.g. ng/dL)"
+                                      value={f.unit || ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { unit: e.target.value })}
+                                      title="Unit"
+                                    />
+                                    <input
+                                      type="text"
+                                      className="admin-form-input"
+                                      style={{ padding: '5px 8px', fontSize: '0.76rem', minWidth: 0 }}
+                                      placeholder="Reference Range (e.g. 80 - 200)"
+                                      value={f.normalRange || ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { normalRange: e.target.value })}
+                                      title="Normal Reference Range"
+                                    />
+                                    <input
+                                      type="number"
+                                      className="admin-form-input"
+                                      style={{ padding: '5px 6px', fontSize: '0.76rem', minWidth: 0 }}
+                                      placeholder="Pg"
+                                      value={f.page ?? 1}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { page: e.target.value })}
+                                      title="PDF Page (1-based)"
+                                    />
+                                    <input
+                                      type="number"
+                                      className="admin-form-input"
+                                      style={{ padding: '5px 6px', fontSize: '0.76rem', minWidth: 0 }}
+                                      placeholder="X (pt)"
+                                      value={f.x ?? ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { x: e.target.value })}
+                                      title="PDF X coordinate"
+                                    />
+                                    <input
+                                      type="number"
+                                      className="admin-form-input"
+                                      style={{ padding: '5px 6px', fontSize: '0.76rem', minWidth: 0 }}
+                                      placeholder="Y (pt)"
+                                      value={f.y ?? ''}
+                                      onChange={(e) => handleUpdateFieldItem(idx, { y: e.target.value })}
+                                      title="PDF Y coordinate from top"
+                                    />
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', color: '#475569', whiteSpace: 'nowrap', cursor: 'pointer' }} title="White-mask existing sample text on template PDF before writing new value">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(f.maskOriginal)}
+                                        onChange={(e) => handleUpdateFieldItem(idx, { maskOriginal: e.target.checked })}
+                                      />
+                                      Overwrite Sample
+                                    </label>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* QR Code Position Config */}
+                      <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', flexWrap: 'wrap', gap: '8px' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 700, color: '#1e293b', cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={templateQrConfig.enabled !== false}
+                              onChange={(e) => setTemplateQrConfig((p) => ({ ...p, enabled: e.target.checked }))}
+                            />
+                            Embed QR Code Linking to NationalsLab Website Report
+                          </label>
+
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              className={`admin-date-chip ${placementTarget.type === 'qr' ? 'selected' : ''}`}
+                              onClick={() => {
+                                setShowVisualEditor(true);
+                                setPlacementTarget(placementTarget.type === 'qr' ? { type: 'none', fieldIndex: -1 } : { type: 'qr', fieldIndex: -1 });
+                              }}
+                            >
+                              {placementTarget.type === 'qr' ? 'Click PDF to Place QR…' : '📍 Click PDF to Place QR'}
+                            </button>
+                            <button
+                              type="button"
+                              className="admin-date-chip"
+                              onClick={() =>
+                                setTemplateQrConfig((p) => ({
+                                  ...p,
+                                  page: 1,
+                                  x: Math.max(20, Math.round((templateData.pageWidth || 595) - (p.size || 74) - 28)),
+                                  y: Math.max(20, Math.round((templateData.pageHeight || 842) - (p.size || 74) - 32)),
+                                }))
+                              }
+                            >
+                              Bottom-Right
+                            </button>
+                            <button
+                              type="button"
+                              className="admin-date-chip"
+                              onClick={() =>
+                                setTemplateQrConfig((p) => ({
+                                  ...p,
+                                  page: 1,
+                                  x: Math.max(20, Math.round((templateData.pageWidth || 595) - (p.size || 74) - 28)),
+                                  y: 28,
+                                }))
+                              }
+                            >
+                              Top-Right
+                            </button>
+                            <button
+                              type="button"
+                              className="admin-date-chip"
+                              onClick={() =>
+                                setTemplateQrConfig((p) => ({
+                                  ...p,
+                                  page: 1,
+                                  x: 28,
+                                  y: Math.max(20, Math.round((templateData.pageHeight || 842) - (p.size || 74) - 32)),
+                                }))
+                              }
+                            >
+                              Bottom-Left
+                            </button>
+                          </div>
+                        </div>
+
+                        {templateQrConfig.enabled !== false && (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.75rem' }}>
+                            <div className="admin-form-group" style={{ margin: 0 }}>
+                              <label style={{ fontSize: '0.76rem' }}>QR Page</label>
+                              <input
+                                type="number"
+                                className="admin-form-input"
+                                value={templateQrConfig.page ?? 1}
+                                onChange={(e) => setTemplateQrConfig((p) => ({ ...p, page: e.target.value }))}
+                              />
+                            </div>
+                            <div className="admin-form-group" style={{ margin: 0 }}>
+                              <label style={{ fontSize: '0.76rem' }}>X (pt)</label>
+                              <input
+                                type="number"
+                                className="admin-form-input"
+                                value={templateQrConfig.x ?? 493}
+                                onChange={(e) => setTemplateQrConfig((p) => ({ ...p, x: e.target.value }))}
+                              />
+                            </div>
+                            <div className="admin-form-group" style={{ margin: 0 }}>
+                              <label style={{ fontSize: '0.76rem' }}>Y from Top (pt)</label>
+                              <input
+                                type="number"
+                                className="admin-form-input"
+                                value={templateQrConfig.y ?? 738}
+                                onChange={(e) => setTemplateQrConfig((p) => ({ ...p, y: e.target.value }))}
+                              />
+                            </div>
+                            <div className="admin-form-group" style={{ margin: 0 }}>
+                              <label style={{ fontSize: '0.76rem' }}>Size (pt)</label>
+                              <input
+                                type="number"
+                                className="admin-form-input"
+                                value={templateQrConfig.size ?? 74}
+                                onChange={(e) => setTemplateQrConfig((p) => ({ ...p, size: e.target.value }))}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="admin-modal-footer">
+              <button
+                type="button"
+                className="btn-admin-action btn-secondary-action"
+                onClick={() => setTemplateModalOpen(false)}
+              >
+                Close
+              </button>
+              {templateData?.exists && (
+                <button
+                  type="button"
+                  className="btn-admin-action btn-primary-action"
+                  disabled={templateSaving}
+                  onClick={handleSaveTemplateConfig}
+                >
+                  {templateSaving ? 'Saving…' : '💾 Save Fields & QR Settings'}
+                </button>
+              )}
             </div>
           </div>
         </div>

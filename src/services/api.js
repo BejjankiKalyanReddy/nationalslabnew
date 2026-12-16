@@ -298,6 +298,47 @@ export const createBanner = (banner) =>
 export const deleteBanner = (bannerId) =>
   request('DELETE', `/api/banners/delete/${bannerId}`);
 
-export { LAB_ID };
+// ─── Lab Report Templates & PDF Report Generation ───────────────────────────
+export const uploadReportTemplate = async (testId, file) => {
+  const formData = new FormData();
+  formData.append('file', file);
+  const token = localStorage.getItem('adminToken') || DEFAULT_ADMIN_TOKEN;
+  const res = await fetch(`${BASE_URL}/api/report-templates/upload/${testId}`, {
+    method: 'POST',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    body: formData,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Template PDF upload failed');
+  }
+  return data;
+};
+
+export const getReportTemplateByTest = (testId) =>
+  request('GET', `/api/report-templates/test/${testId}`);
+
+export const getReportTemplatesByLab = (labId = LAB_ID) =>
+  request('GET', `/api/report-templates/lab/${labId}`);
+
+export const updateReportTemplateFields = (testId, payload) =>
+  request('PUT', `/api/report-templates/fields/${testId}`, payload);
+
+export const deleteReportTemplate = (testId) =>
+  request('DELETE', `/api/report-templates/test/${testId}`);
+
+export const rescanReportTemplate = (testId) =>
+  request('POST', `/api/report-templates/rescan/${testId}`);
+
+export const getOrderReportSchema = (orderId) =>
+  request('GET', `/api/report-templates/order/${orderId}`);
+
+export const generateOrderReport = (orderId, payload) =>
+  request('POST', `/api/reports/generate/${orderId}`, payload);
+
+export const getTemplatePreviewUrl = (testId, page = 1, cacheBust = '') =>
+  `${BASE_URL}/api/report-templates/preview/${testId}/${page}${cacheBust ? `?v=${cacheBust}` : ''}`;
+
+export { BASE_URL, LAB_ID };
 
 

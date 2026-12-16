@@ -5,6 +5,7 @@ import {
   getTestsByLab,
   getAgentsByLab,
   getLabLocationsByLabId,
+  getAdminSlots,
   getLabById,
   LAB_ID,
   DEFAULT_ADMIN_TOKEN,
@@ -53,6 +54,7 @@ const AdminPage = () => {
   const [tests, setTests] = useState([]);
   const [agents, setAgents] = useState([]);
   const [labLocations, setLabLocations] = useState([]);
+  const [slots, setSlots] = useState([]);
   const [loadingInitial, setLoadingInitial] = useState(false);
 
   // New incoming orders alert banner
@@ -78,11 +80,12 @@ const AdminPage = () => {
   const refreshAllData = async () => {
     if (!adminToken) return;
     try {
-      const [ordersRes, testsRes, agentsRes, locsRes] = await Promise.allSettled([
+      const [ordersRes, testsRes, agentsRes, locsRes, slotsRes] = await Promise.allSettled([
         getOrdersByLab(labId),
         getTestsByLab(labId),
         getAgentsByLab(labId),
         getLabLocationsByLabId(labId),
+        getAdminSlots(labId),
       ]);
 
       if (ordersRes.status === 'fulfilled' && Array.isArray(ordersRes.value)) {
@@ -107,6 +110,10 @@ const AdminPage = () => {
 
       if (locsRes.status === 'fulfilled' && Array.isArray(locsRes.value)) {
         setLabLocations(locsRes.value);
+      }
+
+      if (slotsRes.status === 'fulfilled' && Array.isArray(slotsRes.value)) {
+        setSlots(slotsRes.value);
       }
     } catch (e) {
       console.warn('Refresh error:', e);
