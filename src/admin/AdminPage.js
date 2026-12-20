@@ -7,6 +7,8 @@ import {
   getLabLocationsByLabId,
   getAdminSlots,
   getLabById,
+  downloadOrderInvoice,
+  shareOrderPdfOnWhatsApp,
   isJwtExpired,
   LAB_ID,
 } from '../services/api';
@@ -58,6 +60,7 @@ const AdminPage = () => {
 
   const [activeTab, setActiveTab] = useState('dashboard');
   const [editingOrderForDesk, setEditingOrderForDesk] = useState(null);
+  const [bookingSuccessPopup, setBookingSuccessPopup] = useState(null);
   const [currentLab, setCurrentLab] = useState(null);
   const [orders, setOrders] = useState([]);
   const [tests, setTests] = useState([]);
@@ -386,6 +389,11 @@ const AdminPage = () => {
               currentLab={currentLab}
               initialOrder={editingOrderForDesk}
               onClearInitialOrder={() => setEditingOrderForDesk(null)}
+              onOrderSaved={(savedOrder, isEdit) => {
+                setEditingOrderForDesk(null);
+                setBookingSuccessPopup({ order: savedOrder, isEdit: Boolean(isEdit) });
+                setActiveTab('orders');
+              }}
               onRefresh={refreshAllData}
               onNavigateTab={(tab) => setActiveTab(tab)}
             />
@@ -429,6 +437,124 @@ const AdminPage = () => {
           )}
         </div>
       </main>
+
+      {/* Centered Order Booked / Updated Alert Box */}
+      {bookingSuccessPopup?.order && (
+        <div
+          className="admin-modal-overlay"
+          style={{ zIndex: 3000 }}
+          onClick={() => setBookingSuccessPopup(null)}
+        >
+          <div
+            className="admin-modal-box"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: '470px', textAlign: 'center', padding: '1.75rem 1.5rem' }}
+          >
+            <div style={{ fontSize: '2.75rem', lineHeight: 1, marginBottom: '0.6rem' }}>
+              {bookingSuccessPopup.isEdit ? '✅' : '🎉'}
+            </div>
+            <h3 style={{ margin: '0 0 0.4rem', fontSize: '1.25rem', color: '#0f172a', fontWeight: 800 }}>
+              {bookingSuccessPopup.isEdit ? 'Order Updated Successfully!' : 'Order Booked Successfully!'}
+            </h3>
+            <div style={{
+              display: 'inline-block',
+              margin: '0.25rem auto 0.9rem',
+              padding: '6px 16px',
+              borderRadius: '999px',
+              background: '#dcfce7',
+              color: '#166534',
+              border: '1px solid #86efac',
+              fontSize: '1rem',
+              fontWeight: 800,
+              letterSpacing: '0.3px',
+            }}>
+              Order ID: #{bookingSuccessPopup.order.orderId}
+            </div>
+
+            <div style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '10px',
+              padding: '0.85rem 1rem',
+              marginBottom: '1.2rem',
+              textAlign: 'left',
+              fontSize: '0.88rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '5px',
+              color: '#334155',
+            }}>
+              <div>
+                <strong>Patient:</strong> {bookingSuccessPopup.order.fullname || '—'} ({bookingSuccessPopup.order.mobile || '—'})
+              </div>
+              <div>
+                <strong>Schedule:</strong> {bookingSuccessPopup.order.slotDate || '—'} • {bookingSuccessPopup.order.slotTime || '—'}
+              </div>
+              <div>
+                <strong>Total:</strong> ₹{Number(bookingSuccessPopup.order.totalAmount || 0)} &nbsp;|&nbsp;{' '}
+                <strong>Paid:</strong>{' '}
+                <span style={{ color: '#16a34a', fontWeight: 700 }}>
+                  ₹{Number(bookingSuccessPopup.order.paidAmount ?? (bookingSuccessPopup.order.paymentStatus === 'PAID' ? bookingSuccessPopup.order.totalAmount || 0 : 0))}
+                </span>
+                {' '}&nbsp;|&nbsp;{' '}
+                <strong>Due:</strong>{' '}
+                <span style={{ color: Number(bookingSuccessPopup.order.remainingAmount || 0) > 0 ? '#dc2626' : '#059669', fontWeight: 700 }}>
+                  ₹{Number(bookingSuccessPopup.order.remainingAmount ?? 0)}
+                </span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-admin-action"
+                style={{ background: '#0ea5e9', color: '#fff', fontWeight: 700 }}
+                onClick={async () => {
+                  try {
+                    await downloadOrderInvoice(bookingSuccessPopup.order.orderId);
+                  } catch (err) {
+                    alert(err?.message || 'Could not download invoice PDF');
+                  }
+                }}
+              >
+                🧾 Download Invoice
+              </button>
+              <button
+                type="button"
+                className="btn-admin-action"
+                style={{ background: '#25d366', color: '#fff', fontWeight: 700 }}
+                onClick={async () => {
+                  try {
+                    const ord = bookingSuccessPopup.order;
+                    const res = await shareOrderPdfOnWhatsApp({
+                      orderId: ord.orderId,
+                      mobile: ord.mobile,
+                      fullname: ord.fullname || 'Patient',
+                      labName: currentLab?.labName || 'NationalsLab',
+                      type: 'invoice',
+                    });
+                    if (res?.method === 'download-and-chat') {
+                      alert(`Downloaded ${res.filename}. Attach or drag-and-drop it into the opened WhatsApp chat.`);
+                    }
+                  } catch (err) {
+                    alert(err?.message || 'Could not share invoice PDF on WhatsApp');
+                  }
+                }}
+              >
+                💬 WhatsApp PDF
+              </button>
+              <button
+                type="button"
+                className="btn-admin-action btn-primary-action"
+                style={{ minWidth: '100px', justifyContent: 'center', fontWeight: 700 }}
+                onClick={() => setBookingSuccessPopup(null)}
+              >
+                ✓ OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

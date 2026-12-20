@@ -19,6 +19,7 @@ const AdminBookTestTab = ({
   currentLab = null,
   initialOrder = null,
   onClearInitialOrder,
+  onOrderSaved,
   onRefresh,
   onNavigateTab,
 }) => {
@@ -410,6 +411,7 @@ const AdminBookTestTab = ({
 
   const handleSubmitBooking = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setBookingError('');
     setCreatedOrder(null);
 
@@ -486,16 +488,19 @@ const AdminBookTestTab = ({
         agentPhone: bookingForm.agentPhone || null,
       };
 
+      const wasEdit = Boolean(editingOrderId);
       const res = editingOrderId
         ? await adminUpdateOrder(editingOrderId, payload)
         : await createOrder(payload);
-      setCreatedOrder(res);
-      if (editingOrderId) {
-        setEditingOrderId(null);
-        setEditingOriginalStatus('');
-        if (onClearInitialOrder) onClearInitialOrder();
-      }
+
+      handleResetForm();
       if (onRefresh) onRefresh();
+      if (onOrderSaved) {
+        onOrderSaved(res, wasEdit);
+      } else {
+        setCreatedOrder(res);
+        if (onNavigateTab) onNavigateTab('orders');
+      }
     } catch (err) {
       setBookingError(err?.message || (editingOrderId ? 'Failed to update order.' : 'Failed to create booking order.'));
     } finally {
@@ -869,7 +874,14 @@ const AdminBookTestTab = ({
                 <select
                   className="admin-form-input"
                   value={bookingForm.collectionType}
-                  onChange={(e) => setBookingForm({ ...bookingForm, collectionType: e.target.value })}
+                  onChange={(e) => {
+                    const nextType = e.target.value;
+                    setBookingForm((prev) => ({
+                      ...prev,
+                      collectionType: nextType,
+                      ...(nextType === 'clinic' ? { agentPhone: '', agentName: '' } : {}),
+                    }));
+                  }}
                 >
                   <option value="home">🏠 Home Visit Collection</option>
                   <option value="clinic">🏥 Walk-in Lab / Center Visit</option>
@@ -1070,37 +1082,56 @@ const AdminBookTestTab = ({
               )}
             </div>
 
-            {/* Phlebotomist / Field Agent */}
-            <div className="admin-form-group" style={{ margin: 0 }}>
-              <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
-                Assign Field Boy / Phlebotomist
-              </label>
-              <select
-                className="admin-form-input"
-                value={bookingForm.agentPhone}
-                onChange={(e) => {
-                  const ag = agents.find((a) => (a.agentPhone || a.agentMobileNumber) === e.target.value);
-                  setBookingForm({
-                    ...bookingForm,
-                    agentPhone: e.target.value,
-                    agentName: ag ? ag.agentName : '',
-                  });
-                }}
-              >
-                <option value="">Unassigned (Keep PENDING)</option>
-                {agents.map((a) => {
-                  const phone = a.agentPhone || a.agentMobileNumber || '';
-                  return (
-                    <option key={a.agentId || phone} value={phone}>
-                      {a.agentName} ({phone})
-                    </option>
-                  );
-                })}
-              </select>
-              <span style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '4px' }}>
-                Assigning an agent sets initial status to <strong>BOOKED</strong>.
-              </span>
-            </div>
+            {/* Phlebotomist / Field Agent (Home Collection Only) */}
+            {bookingForm.collectionType === 'clinic' ? (
+              <div className="admin-form-group" style={{ margin: 0 }}>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
+                  Collection Counter
+                </label>
+                <div style={{
+                  padding: '0.65rem 0.85rem',
+                  borderRadius: '8px',
+                  background: '#f0f9ff',
+                  border: '1px solid #bae6fd',
+                  color: '#0369a1',
+                  fontSize: '0.83rem',
+                  fontWeight: 600,
+                }}>
+                  🏥 Clinic Walk-in Visit — No Field Agent Required
+                </div>
+              </div>
+            ) : (
+              <div className="admin-form-group" style={{ margin: 0 }}>
+                <label style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
+                  Assign Field Boy / Phlebotomist
+                </label>
+                <select
+                  className="admin-form-input"
+                  value={bookingForm.agentPhone}
+                  onChange={(e) => {
+                    const ag = agents.find((a) => (a.agentPhone || a.agentMobileNumber) === e.target.value);
+                    setBookingForm({
+                      ...bookingForm,
+                      agentPhone: e.target.value,
+                      agentName: ag ? ag.agentName : '',
+                    });
+                  }}
+                >
+                  <option value="">Unassigned (Keep PENDING)</option>
+                  {agents.map((a) => {
+                    const phone = a.agentPhone || a.agentMobileNumber || '';
+                    return (
+                      <option key={a.agentId || phone} value={phone}>
+                        {a.agentName} ({phone})
+                      </option>
+                    );
+                  })}
+                </select>
+                <span style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '4px' }}>
+                  Assigning an agent sets initial status to <strong>BOOKED</strong>.
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

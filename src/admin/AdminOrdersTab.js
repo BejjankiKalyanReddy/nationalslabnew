@@ -17,7 +17,11 @@ import { formatAgeDisplay } from '../utils/ageUtils';
 const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], currentLab, onRefresh, onNavigateTab, onEditOrderInDesk }) => {
   const [filterStatus, setFilterStatus] = useState('ALL');
   const [searchTerm, setSearchTerm] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [sortBy, setSortBy] = useState('newest');
   const [selectedOrder, setSelectedOrder] = useState(null);
+  const [detailsModalOpen, setDetailsModalOpen] = useState(false);
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [rxModalOpen, setRxModalOpen] = useState(false);
@@ -108,6 +112,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
   const [generatingReport, setGeneratingReport] = useState(false);
   const [generateError, setGenerateError] = useState('');
   const [generateSuccessUrl, setGenerateSuccessUrl] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   // Assignment form state
   const [assignedAgentName, setAssignedAgentName] = useState('');
@@ -135,6 +140,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     setReportValuesByTest({});
     setGenerateError('');
     setGenerateSuccessUrl('');
+    setPreviewOpen(false);
     setGenerateModalOpen(true);
     setSchemaLoading(true);
     try {
@@ -175,6 +181,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
         testValues: reportValuesByTest,
       });
       setGenerateSuccessUrl(res.reportUrl);
+      setPreviewOpen(true);
       onRefresh();
     } catch (err) {
       setGenerateError(err.message || 'Failed to generate PDF report');
@@ -275,17 +282,55 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
     'CANCELLED',
   ];
 
-  const filteredOrders = orders.filter((o) => {
-    const s = (o.orderStatus || '').toUpperCase();
-    const matchesFilter = filterStatus === 'ALL' || s === filterStatus;
-    const term = searchTerm.toLowerCase();
-    const matchesSearch =
-      (o.orderId?.toString() || '').includes(term) ||
-      (o.fullname || '').toLowerCase().includes(term) ||
-      (o.mobile || '').includes(term) ||
-      (o.addressDetails || '').toLowerCase().includes(term);
-    return matchesFilter && matchesSearch;
-  });
+  const filteredOrders = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    const list = (orders || []).filter((o) => {
+      const s = (o.orderStatus || '').toUpperCase();
+      const matchesFilter = filterStatus === 'ALL' || s === filterStatus;
+      const matchesSearch =
+        !term ||
+        (o.orderId?.toString() || '').includes(term) ||
+        (o.fullname || '').toLowerCase().includes(term) ||
+        (o.mobile || '').includes(term) ||
+        (o.addressDetails || '').toLowerCase().includes(term);
+
+      const bookedDate =
+        (o.createdAt ? String(o.createdAt).slice(0, 10) : '') ||
+        (o.slotDate ? String(o.slotDate).slice(0, 10) : '');
+      const matchesFrom = !dateFrom || (bookedDate && bookedDate >= dateFrom);
+      const matchesTo = !dateTo || (bookedDate && bookedDate <= dateTo);
+
+      return matchesFilter && matchesSearch && matchesFrom && matchesTo;
+    });
+
+    const sorted = list.slice();
+    sorted.sort((a, b) => {
+      if (sortBy === 'oldest') {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : Number(a.orderId || 0);
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : Number(b.orderId || 0);
+        return ta - tb;
+      }
+      if (sortBy === 'slot_asc') {
+        const da = `${a.slotDate || ''} ${a.slotTime || ''}`;
+        const db = `${b.slotDate || ''} ${b.slotTime || ''}`;
+        return da.localeCompare(db);
+      }
+      if (sortBy === 'amount_desc') {
+        return Number(b.totalAmount || 0) - Number(a.totalAmount || 0);
+      }
+      if (sortBy === 'amount_asc') {
+        return Number(a.totalAmount || 0) - Number(b.totalAmount || 0);
+      }
+      if (sortBy === 'name_asc') {
+        return (a.fullname || '').localeCompare(b.fullname || '');
+      }
+      // newest default
+      const ta = a.createdAt ? new Date(a.createdAt).getTime() : Number(a.orderId || 0);
+      const tb = b.createdAt ? new Date(b.createdAt).getTime() : Number(b.orderId || 0);
+      return tb - ta;
+    });
+    return sorted;
+  }, [orders, filterStatus, searchTerm, dateFrom, dateTo, sortBy]);
 
   const getStatusClass = (status) => {
     const s = (status || '').toLowerCase().replace(/[^a-z]/g, '');
@@ -441,25 +486,73 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
 
   return (
     <div className="admin-orders-tab">
-      {/* Search & Actions Bar */}
-      <div className="panel-card-header" style={{ background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', marginBottom: '1.25rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: 1 }}>
-          <input
-            type="text"
-            className="admin-search-input"
-            placeholder="Search by Patient, Order #, Phone, Address…"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            style={{ width: '100%', maxWidth: '380px' }}
-          />
-          {searchTerm && (
-            <button
-              onClick={() => setSearchTerm('')}
-              style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
+      {/* Search, Date Range, Sort & Actions Bar */}
+      <div className="panel-card-header" style={{ background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.85rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flex: 1, flexWrap: 'wrap', minWidth: '260px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flex: '1 1 230px', maxWidth: '300px' }}>
+            <input
+              type="text"
+              className="admin-search-input"
+              placeholder="Search Patient, Order #, Phone, Address…"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              style={{ width: '100%' }}
+            />
+            {searchTerm && (
+              <button
+                onClick={() => setSearchTerm('')}
+                style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#94a3b8' }}
+              >
+                ✕
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }} title="Filter by order booked date">Booked From:</label>
+            <input
+              type="date"
+              className="admin-form-input"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '0.82rem' }}
+            />
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }} title="Filter by order booked date">To:</label>
+            <input
+              type="date"
+              className="admin-form-input"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              style={{ width: '140px', padding: '6px 8px', fontSize: '0.82rem' }}
+            />
+            {(dateFrom || dateTo) && (
+              <button
+                type="button"
+                className="btn-table-action"
+                onClick={() => { setDateFrom(''); setDateTo(''); }}
+                style={{ padding: '5px 8px', fontSize: '0.75rem', background: '#f1f5f9', color: '#475569' }}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569' }}>Sort:</label>
+            <select
+              className="admin-form-input"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              style={{ width: '165px', padding: '6px 8px', fontSize: '0.82rem' }}
             >
-              ✕
-            </button>
-          )}
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="slot_asc">Slot Date (Earliest)</option>
+              <option value="amount_desc">Amount (High → Low)</option>
+              <option value="amount_asc">Amount (Low → High)</option>
+              <option value="name_asc">Patient Name (A → Z)</option>
+            </select>
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -558,6 +651,11 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                   <tr key={ord.orderId}>
                     <td>
                       <strong style={{ color: '#0891b2', fontSize: '0.95rem' }}>#{ord.orderId}</strong>
+                      {ord.createdAt && (
+                        <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '2px' }}>
+                          Booked: {new Date(ord.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                        </div>
+                      )}
                       {ord.prescriptionUrl && (
                         <div style={{ marginTop: '4px' }}>
                           <button
@@ -629,7 +727,11 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                       )}
                     </td>
                     <td>
-                      {ord.agentName ? (
+                      {(ord.collectionType || '').toLowerCase() === 'clinic' ? (
+                        <span style={{ color: '#0369a1', fontWeight: 600, fontSize: '0.78rem' }}>
+                          🏥 Clinic Walk-in
+                        </span>
+                      ) : ord.agentName ? (
                         <div>
                           <div style={{ fontWeight: 600, color: '#047857' }}>🛵 {ord.agentName}</div>
                           <small style={{ color: '#64748b' }}>{ord.agentPhone}</small>
@@ -650,6 +752,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                           onClick={() => {
                             setOpenMoreOrderId(null);
                             setSelectedOrder(ord);
+                            setDetailsModalOpen(true);
                           }}
                           title="View order details"
                         >
@@ -690,113 +793,154 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
       </div>
 
       {/* ─── Modal 1: Order Details Modal ───────────────────────────────────── */}
-      {selectedOrder && !assignModalOpen && !reportModalOpen && !rxModalOpen && !otpModalOpen && !generateModalOpen && !rescheduleModalOpen && !paymentModalOrder && (
-        <div className="admin-modal-overlay" onClick={() => setSelectedOrder(null)}>
-          <div className="admin-modal-box" onClick={(e) => e.stopPropagation()}>
+      {detailsModalOpen && selectedOrder && !assignModalOpen && !reportModalOpen && !rxModalOpen && !otpModalOpen && !generateModalOpen && !rescheduleModalOpen && !paymentModalOrder && (
+        <div className="admin-modal-overlay" onClick={() => { setDetailsModalOpen(false); setSelectedOrder(null); }}>
+          <div className="admin-modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '680px' }}>
             <div className="admin-modal-header">
-              <h3>Order Details #{selectedOrder.orderId}</h3>
+              <div>
+                <h3 style={{ margin: 0 }}>Order Details #{selectedOrder.orderId}</h3>
+                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                  Lab ID: {selectedOrder.labId || activeLabId} • Booked: {selectedOrder.createdAt ? new Date(selectedOrder.createdAt).toLocaleString('en-IN') : '—'}
+                </span>
+              </div>
               <button
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => { setDetailsModalOpen(false); setSelectedOrder(null); }}
                 style={{ background: 'transparent', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}
               >
                 ✕
               </button>
             </div>
-            <div className="admin-modal-body">
+            <div className="admin-modal-body" style={{ maxHeight: '78vh', overflowY: 'auto' }}>
               <div className="order-details-box">
                 <div className="order-detail-line">
+                  <span>Order ID / Status:</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <strong>#{selectedOrder.orderId}</strong>
+                    <span className={`status-pill ${getStatusClass(selectedOrder.orderStatus)}`}>
+                      {selectedOrder.orderStatus || 'PENDING'}
+                    </span>
+                  </span>
+                </div>
+                <div className="order-detail-line">
+                  <span>Booked Date &amp; Time:</span>
+                  <span>{selectedOrder.createdAt ? new Date(selectedOrder.createdAt).toLocaleString('en-IN') : '—'}</span>
+                </div>
+                {selectedOrder.updatedAt && (
+                  <div className="order-detail-line">
+                    <span>Last Updated:</span>
+                    <span>{new Date(selectedOrder.updatedAt).toLocaleString('en-IN')}</span>
+                  </div>
+                )}
+                <div className="order-detail-line">
                   <span>Patient Name:</span>
-                  <span>{selectedOrder.fullname}</span>
+                  <span><strong>{selectedOrder.fullname || '—'}</strong> {selectedOrder.userId ? `(User #${selectedOrder.userId})` : ''}</span>
                 </div>
                 <div className="order-detail-line">
                   <span>Phone Number:</span>
-                  <span>{selectedOrder.mobile}</span>
+                  <span>{selectedOrder.mobile || '—'}</span>
+                </div>
+                <div className="order-detail-line">
+                  <span>Email ID:</span>
+                  <span>{selectedOrder.email || '—'}</span>
+                </div>
+                <div className="order-detail-line">
+                  <span>Age / DOB / Gender:</span>
+                  <span>
+                    {[
+                      formatAgeDisplay(selectedOrder) || 'Age —',
+                      selectedOrder.dob ? `DOB: ${String(selectedOrder.dob).slice(0, 10)}` : 'DOB —',
+                      selectedOrder.gender || 'Gender —',
+                    ].join(' / ')}
+                  </span>
                 </div>
                 <div className="order-detail-line">
                   <span>Referring Doctor:</span>
                   <span>{selectedOrder.referringDoctor || 'SELF'}</span>
                 </div>
-                {(formatAgeDisplay(selectedOrder) || selectedOrder.dob || selectedOrder.gender) && (
-                  <div className="order-detail-line">
-                    <span>Age / DOB / Gender:</span>
-                    <span>
-                      {[
-                        formatAgeDisplay(selectedOrder),
-                        selectedOrder.dob ? `DOB: ${String(selectedOrder.dob).slice(0, 10)}` : '',
-                        selectedOrder.gender || '',
-                      ]
-                        .filter(Boolean)
-                        .join(' / ')}
-                    </span>
-                  </div>
-                )}
                 <div className="order-detail-line">
-                  <span>Collection Type:</span>
-                  <span>{selectedOrder.collectionType === 'home' ? 'Home Sample Collection' : 'Clinic Visit'}</span>
+                  <span>Collection Mode:</span>
+                  <span>{(selectedOrder.collectionType || '').toLowerCase() === 'clinic' ? '🏥 Walk-in Clinic Visit' : '🏠 Home Sample Collection'}</span>
                 </div>
                 <div className="order-detail-line">
                   <span>Address Details:</span>
-                  <span style={{ maxWidth: '300px', textAlign: 'right' }}>{selectedOrder.addressDetails}</span>
+                  <span style={{ maxWidth: '340px', textAlign: 'right' }}>{selectedOrder.addressDetails || '—'}</span>
                 </div>
                 <div className="order-detail-line">
                   <span>Appointment Slot:</span>
-                  <span>{selectedOrder.slotDate} • {selectedOrder.slotTime}</span>
-                </div>
-                <div className="order-detail-line">
-                  <span>Status:</span>
-                  <span className={`status-pill ${getStatusClass(selectedOrder.orderStatus)}`}>
-                    {selectedOrder.orderStatus}
-                  </span>
-                </div>
-                <div className="order-detail-line">
-                  <span>Payment Mode:</span>
-                  <span>{selectedOrder.paymentMode || 'CASH'} ({selectedOrder.paymentStatus || 'PENDING'})</span>
-                </div>
-                <div className="order-detail-line">
-                  <span>Total Amount:</span>
-                  <span style={{ fontSize: '1.05rem', color: '#0891b2' }}>₹{selectedOrder.totalAmount}</span>
-                </div>
-                <div className="order-detail-line">
-                  <span>Paid Amount:</span>
-                  <span style={{ color: '#16a34a', fontWeight: 700 }}>₹{getOrderPaidAmount(selectedOrder)}</span>
-                </div>
-                <div className="order-detail-line">
-                  <span>Remaining Due:</span>
-                  <span style={{ color: getOrderRemainingAmount(selectedOrder) > 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
-                    ₹{getOrderRemainingAmount(selectedOrder)}
-                  </span>
+                  <span>{selectedOrder.slotDate || '—'} • {selectedOrder.slotTime || '—'} {selectedOrder.slotId ? `(Slot #${selectedOrder.slotId})` : ''}</span>
                 </div>
                 <div className="order-detail-line">
                   <span>Assigned Phlebotomist:</span>
-                  <span>{selectedOrder.agentName ? `${selectedOrder.agentName} (${selectedOrder.agentPhone})` : 'Unassigned'}</span>
+                  <span>
+                    {(selectedOrder.collectionType || '').toLowerCase() === 'clinic'
+                      ? '🏥 Clinic Walk-in (No Field Agent)'
+                      : selectedOrder.agentName
+                      ? `${selectedOrder.agentName} (${selectedOrder.agentPhone || ''})`
+                      : 'Unassigned'}
+                  </span>
                 </div>
-                {(selectedOrder.collectedAt || selectedOrder.receivedAt || selectedOrder.reportedAt) && (
-                  <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    {selectedOrder.collectedAt && (
-                      <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
-                        <span>🧪 Sample Collected At:</span>
-                        <span>{new Date(selectedOrder.collectedAt).toLocaleString('en-IN')}</span>
-                      </div>
-                    )}
-                    {selectedOrder.receivedAt && (
-                      <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
-                        <span>📦 Lab Received At:</span>
-                        <span>{new Date(selectedOrder.receivedAt).toLocaleString('en-IN')}</span>
-                      </div>
-                    )}
-                    {selectedOrder.reportedAt && (
-                      <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
-                        <span>📄 Report Generated At:</span>
-                        <span>{new Date(selectedOrder.reportedAt).toLocaleString('en-IN')}</span>
-                      </div>
-                    )}
+                <div className="order-detail-line">
+                  <span>Verification PIN (OTP):</span>
+                  <span><strong>{selectedOrder.otpCode || '—'}</strong></span>
+                </div>
+
+                {/* Billing Section */}
+                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div className="order-detail-line">
+                    <span>Payment Mode / Status:</span>
+                    <span>{selectedOrder.paymentMode || 'CASH'} ({selectedOrder.paymentStatus || 'PENDING'})</span>
                   </div>
-                )}
+                  <div className="order-detail-line">
+                    <span>Total Amount:</span>
+                    <span style={{ fontSize: '1.05rem', color: '#0891b2' }}><strong>₹{selectedOrder.totalAmount || 0}</strong></span>
+                  </div>
+                  {Number(selectedOrder.walletDiscount || 0) > 0 && (
+                    <div className="order-detail-line">
+                      <span>Wallet Discount:</span>
+                      <span style={{ color: '#7c3aed', fontWeight: 600 }}>- ₹{selectedOrder.walletDiscount}</span>
+                    </div>
+                  )}
+                  <div className="order-detail-line">
+                    <span>Paid Amount:</span>
+                    <span style={{ color: '#16a34a', fontWeight: 700 }}>₹{getOrderPaidAmount(selectedOrder)}</span>
+                  </div>
+                  <div className="order-detail-line">
+                    <span>Remaining Due:</span>
+                    <span style={{ color: getOrderRemainingAmount(selectedOrder) > 0 ? '#dc2626' : '#16a34a', fontWeight: 700 }}>
+                      ₹{getOrderRemainingAmount(selectedOrder)}
+                    </span>
+                  </div>
+                  {(selectedOrder.paymentCollectedBy || selectedOrder.paymentCollectedAt) && (
+                    <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
+                      <span>Payment Collected:</span>
+                      <span>
+                        {selectedOrder.paymentCollectedBy || 'Admin'}
+                        {selectedOrder.paymentCollectedAt ? ` on ${new Date(selectedOrder.paymentCollectedAt).toLocaleString('en-IN')}` : ''}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sample & Report Lifecycle Timestamps */}
+                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cbd5e1', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
+                    <span>🧪 Sample Collected At:</span>
+                    <span>{selectedOrder.collectedAt ? new Date(selectedOrder.collectedAt).toLocaleString('en-IN') : 'Pending'}</span>
+                  </div>
+                  <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
+                    <span>📦 Lab Received At:</span>
+                    <span>{selectedOrder.receivedAt ? new Date(selectedOrder.receivedAt).toLocaleString('en-IN') : 'Pending'}</span>
+                  </div>
+                  <div className="order-detail-line" style={{ fontSize: '0.84rem' }}>
+                    <span>📄 Report Generated At:</span>
+                    <span>{selectedOrder.reportedAt ? new Date(selectedOrder.reportedAt).toLocaleString('en-IN') : 'Pending'}</span>
+                  </div>
+                </div>
               </div>
 
               {/* Items List */}
               <div>
-                <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Booked Tests</h4>
+                <h4 style={{ margin: '0 0 8px', fontSize: '0.95rem' }}>Booked Tests ({selectedOrder.items?.length || 0})</h4>
                 {selectedOrder.items && selectedOrder.items.length > 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     {selectedOrder.items.map((it, i) => (
@@ -805,13 +949,21 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                         style={{
                           display: 'flex',
                           justifyContent: 'space-between',
+                          alignItems: 'center',
                           background: '#f8fafc',
                           padding: '8px 12px',
                           borderRadius: '6px',
                           border: '1px solid #e2e8f0',
                         }}
                       >
-                        <span>{it.testName || it.name}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          {it.testCode && (
+                            <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 7px', borderRadius: '4px', background: '#e0f2fe', color: '#0369a1' }}>
+                              {it.testCode}
+                            </span>
+                          )}
+                          <span>{it.testName || it.name}</span>
+                        </div>
                         <strong>₹{it.price || it.currate || 0}</strong>
                       </div>
                     ))}
@@ -820,6 +972,21 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                   <p style={{ color: '#64748b', fontSize: '0.85rem' }}>Tests details bundled under lab collection.</p>
                 )}
               </div>
+
+              {selectedOrder.reportUrl && (
+                <div style={{ marginTop: '0.75rem' }}>
+                  <h4 style={{ margin: '0 0 6px', fontSize: '0.95rem' }}>Published Lab Report</h4>
+                  <a
+                    href={selectedOrder.reportUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-admin-action"
+                    style={{ background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', fontSize: '0.85rem', textDecoration: 'none' }}
+                  >
+                    📄 Open / View Generated Report PDF ↗
+                  </a>
+                </div>
+              )}
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap', marginTop: '0.75rem' }}>
                 {onEditOrderInDesk && selectedOrder.orderStatus?.toLowerCase() !== 'cancelled' && (
@@ -1273,10 +1440,13 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && !generatingReport) {
               setGenerateModalOpen(false);
+              setPreviewOpen(false);
+              setDetailsModalOpen(false);
+              setSelectedOrder(null);
             }
           }}
         >
-          <div className="admin-modal-box admin-modal-box--fixed-chrome" style={{ maxWidth: '780px' }}>
+          <div className="admin-modal-box admin-modal-box--fixed-chrome" style={{ maxWidth: '940px' }}>
             <div className="admin-modal-header">
               <div>
                 <h3 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1288,7 +1458,14 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </div>
               <button
                 type="button"
-                onClick={() => !generatingReport && setGenerateModalOpen(false)}
+                onClick={() => {
+                  if (!generatingReport) {
+                    setGenerateModalOpen(false);
+                    setPreviewOpen(false);
+                    setDetailsModalOpen(false);
+                    setSelectedOrder(null);
+                  }
+                }}
                 style={{ background: 'transparent', border: 'none', fontSize: '1.25rem', cursor: 'pointer', color: '#64748b' }}
               >
                 ✕
@@ -1303,31 +1480,53 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                   </div>
                 )}
 
-                {generateSuccessUrl && (
-                  <div style={{ padding: '0.85rem 1rem', borderRadius: '10px', background: '#dcfce7', border: '1px solid #86efac', color: '#166534', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                    <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
-                      ✅ Report PDF with QR verification generated & published!
-                    </span>
-                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="btn-admin-action"
-                        style={{ background: '#25d366', color: '#fff', padding: '6px 12px', fontSize: '0.82rem' }}
-                        disabled={waSharingKey === `${selectedOrder.orderId}_report`}
-                        onClick={() => handleShareWhatsAppPdf(selectedOrder, 'report', generateSuccessUrl)}
-                      >
-                        {waSharingKey === `${selectedOrder.orderId}_report` ? 'Preparing PDF…' : '💬 Send Report PDF (WhatsApp)'}
-                      </button>
-                      <a
-                        href={generateSuccessUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn-admin-action"
-                        style={{ background: '#15803d', color: '#fff', textDecoration: 'none', padding: '6px 12px', fontSize: '0.82rem' }}
-                      >
-                        Open / Download PDF ↗
-                      </a>
+                {(generateSuccessUrl || selectedOrder?.reportUrl) && (
+                  <div style={{ padding: '0.85rem 1rem', borderRadius: '10px', background: '#dcfce7', border: '1px solid #86efac', color: '#166534', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>
+                        {generateSuccessUrl
+                          ? '✅ Report PDF saved & published! Preview is ready below.'
+                          : '📄 Existing Report PDF is attached to this order.'}
+                      </span>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn-admin-action"
+                          style={{ background: '#0ea5e9', color: '#fff', padding: '6px 12px', fontSize: '0.82rem', fontWeight: 700 }}
+                          onClick={() => setPreviewOpen((p) => !p)}
+                        >
+                          {previewOpen ? 'Hide PDF Preview' : '👁️ Preview PDF'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-admin-action"
+                          style={{ background: '#25d366', color: '#fff', padding: '6px 12px', fontSize: '0.82rem' }}
+                          disabled={waSharingKey === `${selectedOrder.orderId}_report`}
+                          onClick={() => handleShareWhatsAppPdf(selectedOrder, 'report', generateSuccessUrl || selectedOrder.reportUrl)}
+                        >
+                          {waSharingKey === `${selectedOrder.orderId}_report` ? 'Preparing PDF…' : '💬 Send Report PDF (WhatsApp)'}
+                        </button>
+                        <a
+                          href={generateSuccessUrl || selectedOrder.reportUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-admin-action"
+                          style={{ background: '#15803d', color: '#fff', textDecoration: 'none', padding: '6px 12px', fontSize: '0.82rem' }}
+                        >
+                          Open Full PDF ↗
+                        </a>
+                      </div>
                     </div>
+
+                    {previewOpen && (
+                      <div style={{ background: '#ffffff', borderRadius: '8px', border: '1px solid #cbd5e1', overflow: 'hidden' }}>
+                        <iframe
+                          src={generateSuccessUrl || selectedOrder.reportUrl}
+                          title={`Report Preview Order #${selectedOrder.orderId}`}
+                          style={{ width: '100%', height: '420px', border: 'none', display: 'block' }}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1377,67 +1576,171 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                               Template PDF exists with 0 fields (QR verification stamp will still be applied to the PDF).
                             </div>
                           ) : (
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem' }}>
-                              {testItem.fields.map((f) => {
+                            (() => {
+                              const metaKeys = new Set([
+                                'name', 'patient_name', 'fullname', 'patient',
+                                'age_gender', 'age_sex', 'age', 'dob', 'date_of_birth', 'gender', 'sex',
+                                'mobile', 'phone', 'ref_doctor', 'referring_doctor', 'referred_by', 'doctor',
+                                'collected', 'collected_at', 'collected_on', 'collected_date',
+                                'received', 'received_at', 'received_on', 'received_date',
+                                'reported', 'reported_at', 'reported_on', 'reported_date',
+                                'sample_id', 'order_id', 'bill_no', 'client_name', 'client_id', 'lab_id',
+                                'lab_name', 'sample_type', 'collection_type', 'address', 'date',
+                              ]);
+                              const isMetaField = (f) => {
+                                const normKey = String(f.fieldKey || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+                                return Boolean(f.autoFillSource) || metaKeys.has(normKey);
+                              };
+                              const metaFields = testItem.fields.filter(isMetaField);
+                              const clinicalFields = testItem.fields.filter((f) => !isMetaField(f));
+
+                              const renderResultControl = (f, compactBox = false) => {
                                 const val = vals[f.fieldKey] ?? '';
-                                return (
-                                  <div
-                                    key={f.fieldKey}
-                                    className="admin-form-group"
-                                    style={{ margin: 0, gridColumn: f.fieldType === 'textarea' ? '1 / -1' : undefined }}
-                                  >
-                                    <label style={{ fontSize: '0.78rem', fontWeight: 600, color: '#334155', display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
-                                      <span>
-                                        {f.label || f.fieldKey}
-                                        {f.unit ? ` (${f.unit})` : ''}
-                                      </span>
-                                      {f.normalRange && (
-                                        <span style={{ color: '#64748b', fontWeight: 500, fontSize: '0.72rem' }}>
-                                          Ref: {f.normalRange}
-                                        </span>
-                                      )}
-                                    </label>
-                                    {f.fieldType === 'checkbox' ? (
-                                      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 10px', background: '#fff', borderRadius: '8px', border: '1px solid #cbd5e1', fontWeight: 500, fontSize: '0.86rem', cursor: 'pointer' }}>
-                                        <input
-                                          type="checkbox"
-                                          checked={val === true || val === 'true' || val === 'yes' || val === '1'}
-                                          onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.checked ? 'true' : 'false')}
-                                        />
-                                        Checked
-                                      </label>
-                                    ) : f.fieldType === 'select' && Array.isArray(f.options) && f.options.length > 0 ? (
-                                      <select
-                                        className="admin-form-input"
-                                        value={val}
-                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
-                                      >
-                                        <option value="">Select…</option>
-                                        {f.options.map((opt) => (
-                                          <option key={opt} value={opt}>{opt}</option>
-                                        ))}
-                                      </select>
-                                    ) : f.fieldType === 'textarea' ? (
-                                      <textarea
-                                        className="admin-form-input"
-                                        rows="2"
-                                        value={val}
-                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
-                                        placeholder={`Enter ${f.label || f.fieldKey}`}
-                                      />
-                                    ) : (
+                                const boxInputStyle = compactBox
+                                  ? undefined
+                                  : {
+                                      width: '100%',
+                                      padding: '7px 10px',
+                                      fontSize: '0.88rem',
+                                      fontWeight: 600,
+                                      border: '1px solid #cbd5e1',
+                                      borderRadius: '6px',
+                                      background: '#ffffff',
+                                      boxSizing: 'border-box',
+                                    };
+                                if (f.fieldType === 'checkbox') {
+                                  return (
+                                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '6px 10px', background: '#fff', borderRadius: '6px', border: '1px solid #cbd5e1', fontWeight: 500, fontSize: '0.85rem', cursor: 'pointer' }}>
                                       <input
-                                        type="text"
-                                        className="admin-form-input"
-                                        value={val}
-                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
-                                        placeholder={`Enter ${f.label || f.fieldKey}`}
+                                        type="checkbox"
+                                        checked={val === true || val === 'true' || val === 'yes' || val === '1'}
+                                        onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.checked ? 'true' : 'false')}
                                       />
-                                    )}
-                                  </div>
+                                      Present / Checked
+                                    </label>
+                                  );
+                                }
+                                if (f.fieldType === 'select' && Array.isArray(f.options) && f.options.length > 0) {
+                                  return (
+                                    <select
+                                      className="admin-form-input"
+                                      style={boxInputStyle}
+                                      value={val}
+                                      onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                    >
+                                      <option value="">Select…</option>
+                                      {f.options.map((opt) => (
+                                        <option key={opt} value={opt}>{opt}</option>
+                                      ))}
+                                    </select>
+                                  );
+                                }
+                                if (f.fieldType === 'textarea') {
+                                  return (
+                                    <textarea
+                                      className="admin-form-input"
+                                      style={boxInputStyle}
+                                      rows="2"
+                                      value={val}
+                                      onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                      placeholder={`Enter ${f.label || f.fieldKey}`}
+                                    />
+                                  );
+                                }
+                                return (
+                                  <input
+                                    type="text"
+                                    className="admin-form-input"
+                                    style={boxInputStyle}
+                                    value={val}
+                                    onChange={(e) => handleReportFieldChange(tIdKey, f.fieldKey, e.target.value)}
+                                    placeholder={compactBox ? `Enter ${f.label || f.fieldKey}` : 'Enter result'}
+                                  />
                                 );
-                              })}
-                            </div>
+                              };
+
+                              return (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                  {metaFields.length > 0 && (
+                                    <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem 0.9rem' }}>
+                                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: '0.6rem' }}>
+                                        Patient &amp; Sample Metadata (Auto-Filled)
+                                      </div>
+                                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(195px, 1fr))', gap: '0.65rem' }}>
+                                        {metaFields.map((f) => (
+                                          <div key={f.fieldKey} className="admin-form-group" style={{ margin: 0 }}>
+                                            <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#475569' }}>
+                                              {f.label || f.fieldKey}
+                                            </label>
+                                            {renderResultControl(f, true)}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  {clinicalFields.length > 0 && (
+                                    <div style={{ background: '#ffffff', border: '1px solid #94a3b8', borderRadius: '8px', overflow: 'hidden' }}>
+                                      <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+                                        <thead>
+                                          <tr style={{ background: '#f1f5f9', borderBottom: '2px solid #94a3b8' }}>
+                                            <th style={{ width: '38%', padding: '9px 12px', textAlign: 'left', fontSize: '0.74rem', fontWeight: 800, color: '#0f172a', borderRight: '1px solid #cbd5e1', letterSpacing: '0.4px' }}>
+                                              TEST DESCRIPTION
+                                            </th>
+                                            <th style={{ width: '27%', padding: '9px 12px', textAlign: 'left', fontSize: '0.74rem', fontWeight: 800, color: '#0f172a', borderRight: '1px solid #cbd5e1', letterSpacing: '0.4px' }}>
+                                              RESULT
+                                            </th>
+                                            <th style={{ width: '13%', padding: '9px 12px', textAlign: 'center', fontSize: '0.74rem', fontWeight: 800, color: '#0f172a', borderRight: '1px solid #cbd5e1', letterSpacing: '0.4px' }}>
+                                              UNITS
+                                            </th>
+                                            <th style={{ width: '22%', padding: '9px 12px', textAlign: 'left', fontSize: '0.74rem', fontWeight: 800, color: '#0f172a', letterSpacing: '0.4px' }}>
+                                              BIOLOGICAL REFERENCE INTERVAL
+                                            </th>
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {clinicalFields.map((f, rowIdx) => {
+                                            const labelText = f.label || f.fieldKey || '';
+                                            const isSectionHeading = labelText.trim().endsWith(':') && !f.unit && !f.normalRange;
+                                            return (
+                                              <tr
+                                                key={f.fieldKey}
+                                                style={{
+                                                  background: isSectionHeading ? '#f8fafc' : rowIdx % 2 === 0 ? '#ffffff' : '#fcfdff',
+                                                  borderBottom: '1px solid #cbd5e1',
+                                                }}
+                                              >
+                                                <td style={{
+                                                  padding: '8px 12px',
+                                                  fontSize: '0.84rem',
+                                                  fontWeight: isSectionHeading ? 800 : 600,
+                                                  color: '#0f172a',
+                                                  borderRight: '1px solid #cbd5e1',
+                                                  verticalAlign: 'middle',
+                                                  textDecoration: isSectionHeading ? 'underline' : 'none',
+                                                  wordBreak: 'break-word',
+                                                }}>
+                                                  {labelText}
+                                                </td>
+                                                <td style={{ padding: '6px 8px', borderRight: '1px solid #cbd5e1', verticalAlign: 'middle' }}>
+                                                  {renderResultControl(f, false)}
+                                                </td>
+                                                <td style={{ padding: '8px 10px', textAlign: 'center', fontSize: '0.82rem', fontWeight: 600, color: '#334155', borderRight: '1px solid #cbd5e1', verticalAlign: 'middle' }}>
+                                                  {f.unit || '—'}
+                                                </td>
+                                                <td style={{ padding: '8px 12px', fontSize: '0.82rem', color: '#334155', verticalAlign: 'middle', wordBreak: 'break-word' }}>
+                                                  {f.normalRange || '—'}
+                                                </td>
+                                              </tr>
+                                            );
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()
                           )}
                         </div>
                       );
@@ -1454,18 +1757,33 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                 <button
                   type="button"
                   className="btn-admin-action btn-secondary-action"
-                  onClick={() => setGenerateModalOpen(false)}
+                  onClick={() => {
+                    setGenerateModalOpen(false);
+                    setPreviewOpen(false);
+                    setDetailsModalOpen(false);
+                    setSelectedOrder(null);
+                  }}
                   disabled={generatingReport}
                 >
-                  Close
+                  Save &amp; Close
                 </button>
+                {(generateSuccessUrl || selectedOrder?.reportUrl) && (
+                  <button
+                    type="button"
+                    className="btn-admin-action"
+                    style={{ background: '#0ea5e9', color: '#fff', fontWeight: 700 }}
+                    onClick={() => setPreviewOpen((p) => !p)}
+                  >
+                    {previewOpen ? 'Hide Preview' : '👁️ Preview PDF'}
+                  </button>
+                )}
                 <button
                   type="submit"
                   className="btn-admin-action"
                   style={{ background: '#4f46e5', color: '#fff', fontWeight: 700, padding: '0.6rem 1.25rem' }}
                   disabled={generatingReport || schemaLoading || !(reportSchema?.tests || []).some((t) => t.hasTemplate)}
                 >
-                  {generatingReport ? 'Generating PDF + QR…' : '🧪 Generate & Publish PDF Report'}
+                  {generatingReport ? 'Saving & Generating PDF…' : (generateSuccessUrl ? '↻ Re-Save & Regenerate PDF' : '💾 Save & Generate PDF Report')}
                 </button>
               </div>
             </form>
@@ -1583,6 +1901,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
           : null;
         if (!activeMoreOrd) return null;
         const statusLower = (activeMoreOrd.orderStatus || '').toLowerCase();
+        const isClinicOrder = (activeMoreOrd.collectionType || '').toLowerCase() === 'clinic';
         const menuBtnStyle = {
           width: '100%',
           textAlign: 'left',
@@ -1650,7 +1969,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             )}
 
-            {statusLower === 'pending' && (
+            {!isClinicOrder && statusLower === 'pending' && (
               <button
                 type="button"
                 style={menuBtnStyle}
@@ -1662,7 +1981,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             )}
 
-            {statusLower === 'booked' && (
+            {!isClinicOrder && statusLower === 'booked' && (
               <button
                 type="button"
                 style={{ ...menuBtnStyle, color: '#a16207' }}
@@ -1674,7 +1993,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             )}
 
-            {statusLower === 'en-route' && (
+            {!isClinicOrder && statusLower === 'en-route' && (
               <button
                 type="button"
                 style={{ ...menuBtnStyle, color: '#1d4ed8' }}
@@ -1686,7 +2005,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             )}
 
-            {statusLower === 'arrived' && (
+            {!isClinicOrder && statusLower === 'arrived' && (
               <button
                 type="button"
                 style={{ ...menuBtnStyle, color: '#7e22ce' }}
@@ -1698,7 +2017,23 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
               </button>
             )}
 
-            {statusLower === 'sample collected' && (
+            {isClinicOrder && (statusLower === 'pending' || statusLower === 'booked') && (
+              <button
+                type="button"
+                style={{ ...menuBtnStyle, color: '#0369a1' }}
+                onMouseEnter={hoverIn}
+                onMouseLeave={hoverOut}
+                onClick={() => { setOpenMoreOrderId(null); handleUpdateStatusDirect(activeMoreOrd, 'SAMPLE COLLECTED'); }}
+              >
+                🧪 Mark Sample Collected
+              </button>
+            )}
+
+            {statusLower !== 'cancelled' &&
+              statusLower !== 'completed' &&
+              statusLower !== 'reports ready' &&
+              statusLower !== 'received' &&
+              statusLower !== 'sample received' && (
               <button
                 type="button"
                 style={{ ...menuBtnStyle, color: '#3730a3' }}
@@ -1706,7 +2041,7 @@ const AdminOrdersTab = ({ orders = [], agents = [], tests = [], slots = [], curr
                 onMouseLeave={hoverOut}
                 onClick={() => { setOpenMoreOrderId(null); handleUpdateStatusDirect(activeMoreOrd, 'RECEIVED'); }}
               >
-                📦 Mark Sample Received
+                📦 Sample Received
               </button>
             )}
 

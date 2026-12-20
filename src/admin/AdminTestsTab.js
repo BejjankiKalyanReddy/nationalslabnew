@@ -1814,6 +1814,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                                       <option value="reported_at">Reported Time</option>
                                       <option value="date">Order Date</option>
                                       <option value="collection_type">Collection Type</option>
+                                      <option value="lab_id">Lab ID / Client Name</option>
                                       <option value="lab_name">Lab Name</option>
                                       <option value="test_name">Test Name</option>
                                       <option value="address">Address</option>
