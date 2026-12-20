@@ -1,17 +1,18 @@
 import React, { useState } from 'react';
-import { approveAgent, createAgent, deleteAgent, LAB_ID } from '../services/api';
+import { approveAgent, createAgent, updateAgent, deleteAgent, LAB_ID } from '../services/api';
 
 const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingAgent, setEditingAgent] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const [form, setForm] = useState({
     agentName: '',
-    agentMobileNumber: '',
+    agentPhone: '',
     agentEmail: '',
-    agentPassword: 'password123',
+    password: '',
     vehicleNumber: '',
     agentStatus: 'Available',
     approved: true,
@@ -19,21 +20,58 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
 
   const labId = currentLab?.labId || LAB_ID;
 
+  const getAgentPhone = (ag) => ag?.agentPhone || ag?.agentMobileNumber || '';
+
   const filteredAgents = agents.filter((a) => {
     const term = searchTerm.toLowerCase();
     return (
       (a.agentName || '').toLowerCase().includes(term) ||
-      (a.agentMobileNumber || '').includes(term) ||
-      (a.agentEmail || '').toLowerCase().includes(term)
+      getAgentPhone(a).includes(term) ||
+      (a.agentEmail || '').toLowerCase().includes(term) ||
+      (a.vehicleNumber || '').toLowerCase().includes(term)
     );
   });
 
+  const handleOpenAdd = () => {
+    setEditingAgent(null);
+    setForm({
+      agentName: '',
+      agentPhone: '',
+      agentEmail: '',
+      password: '',
+      vehicleNumber: '',
+      agentStatus: 'Available',
+      approved: true,
+    });
+    setError('');
+    setModalOpen(true);
+  };
+
+  const handleOpenEdit = (ag) => {
+    setEditingAgent(ag);
+    setForm({
+      agentName: ag.agentName || '',
+      agentPhone: getAgentPhone(ag),
+      agentEmail: ag.agentEmail || '',
+      password: '',
+      vehicleNumber: ag.vehicleNumber || '',
+      agentStatus: ag.agentStatus || 'Available',
+      approved: !!ag.approved,
+    });
+    setError('');
+    setModalOpen(true);
+  };
+
   const handleApprove = async (agent, approveStatus) => {
+    const actionWord = approveStatus ? 'Approve' : 'Reject and remove';
+    if (!approveStatus && !window.confirm(`${actionWord} phlebotomist "${agent.agentName}"?`)) {
+      return;
+    }
     try {
       await approveAgent(agent.agentId, approveStatus);
       onRefresh();
     } catch (err) {
-      alert(err.message || 'Failed to update agent status');
+      alert(err.message || 'Failed to update agent approval status');
     }
   };
 
@@ -47,32 +85,42 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
     }
   };
 
-  const handleCreateAgent = async (e) => {
+  const handleSaveAgent = async (e) => {
     e.preventDefault();
-    if (!form.agentName || !form.agentMobileNumber) {
-      setError('Name and phone number are required');
+    const cleanPhone = form.agentPhone.trim().replace(/\D/g, '');
+    if (!form.agentName.trim() || cleanPhone.length < 10) {
+      setError('Full name and a valid 10-digit phone number are required');
       return;
     }
     setLoading(true);
     setError('');
 
     const payload = {
+      ...(editingAgent ? { agentId: editingAgent.agentId } : {}),
       labId: labId,
       agentName: form.agentName.trim(),
-      agentMobileNumber: form.agentMobileNumber.trim(),
+      agentPhone: cleanPhone,
       agentEmail: form.agentEmail?.trim() || `${form.agentName.toLowerCase().replace(/\s+/g, '')}@phlebo.com`,
-      agentPassword: form.agentPassword || 'password123',
+      ...(form.password?.trim()
+        ? { password: form.password.trim() }
+        : editingAgent
+        ? {}
+        : { password: 'password123' }),
       vehicleNumber: form.vehicleNumber?.trim() || 'TS01AB1234',
       agentStatus: form.agentStatus,
       approved: form.approved,
     };
 
     try {
-      await createAgent(payload);
+      if (editingAgent) {
+        await updateAgent(payload);
+      } else {
+        await createAgent(payload);
+      }
       setModalOpen(false);
       onRefresh();
     } catch (err) {
-      setError(err.message || 'Failed to create phlebotomist');
+      setError(err.message || 'Failed to save phlebotomist');
     } finally {
       setLoading(false);
     }
@@ -84,17 +132,17 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
         <input
           type="text"
           className="admin-search-input"
-          placeholder="Search by agent name, phone, or email…"
+          placeholder="Search by agent name, phone, email, or vehicle…"
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
-          style={{ width: '100%', maxWidth: '340px' }}
+          style={{ width: '100%', maxWidth: '360px' }}
         />
 
         <div style={{ display: 'flex', gap: '0.75rem' }}>
           <button className="btn-admin-action btn-secondary-action" onClick={onRefresh}>
             🔄 Refresh
           </button>
-          <button className="btn-admin-action btn-primary-action" onClick={() => setModalOpen(true)}>
+          <button className="btn-admin-action btn-primary-action" onClick={handleOpenAdd}>
             ➕ Register Phlebotomist
           </button>
         </div>
@@ -110,7 +158,7 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
             <button
               className="btn-admin-action btn-primary-action"
               style={{ marginTop: '1rem' }}
-              onClick={() => setModalOpen(true)}
+              onClick={handleOpenAdd}
             >
               Register First Phlebotomist
             </button>
@@ -135,23 +183,37 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                     <td><strong style={{ color: '#0891b2' }}>#{ag.agentId}</strong></td>
                     <td>
                       <div style={{ fontWeight: 700, color: '#0f172a' }}>{ag.agentName}</div>
-                      <small style={{ color: '#64748b' }}>{ag.agentEmail}</small>
+                      {ag.agentEmail && <small style={{ color: '#64748b' }}>{ag.agentEmail}</small>}
                     </td>
-                    <td><strong>📱 {ag.agentMobileNumber}</strong></td>
+                    <td><strong>📱 {getAgentPhone(ag) || '—'}</strong></td>
                     <td><small>{ag.vehicleNumber || 'Motorbike'}</small></td>
                     <td>
-                      <button
-                        className="btn-table-action"
-                        style={{
-                          background: ag.approved ? '#dcfce7' : '#fef3c7',
-                          color: ag.approved ? '#15803d' : '#b45309',
-                          fontWeight: 700,
-                        }}
-                        onClick={() => handleApprove(ag, !ag.approved)}
-                        title="Click to toggle approval"
-                      >
-                        {ag.approved ? '✓ Approved' : '⏳ Pending Approval'}
-                      </button>
+                      {ag.approved ? (
+                        <span
+                          className="btn-table-action"
+                          style={{
+                            background: '#dcfce7',
+                            color: '#15803d',
+                            fontWeight: 700,
+                            cursor: 'default',
+                          }}
+                        >
+                          ✓ Approved
+                        </span>
+                      ) : (
+                        <button
+                          className="btn-table-action"
+                          style={{
+                            background: '#fef3c7',
+                            color: '#b45309',
+                            fontWeight: 700,
+                          }}
+                          onClick={() => handleApprove(ag, true)}
+                          title="Click to approve phlebotomist"
+                        >
+                          ⏳ Approve Now
+                        </button>
+                      )}
                     </td>
                     <td>
                       <span className="status-pill status-completed">
@@ -160,6 +222,12 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                     </td>
                     <td>
                       <div className="table-actions">
+                        <button
+                          className="btn-table-action btn-view"
+                          onClick={() => handleOpenEdit(ag)}
+                        >
+                          Edit
+                        </button>
                         <button
                           className="btn-table-action btn-delete"
                           onClick={() => handleDelete(ag)}
@@ -176,12 +244,12 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
         )}
       </div>
 
-      {/* Add Agent Modal */}
+      {/* Add / Edit Agent Modal */}
       {modalOpen && (
         <div className="admin-modal-overlay" onClick={() => setModalOpen(false)}>
           <div className="admin-modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="admin-modal-header">
-              <h3>Register New Phlebotomist (Lab #{labId})</h3>
+              <h3>{editingAgent ? `Edit Phlebotomist #${editingAgent.agentId}` : `Register New Phlebotomist (Lab #${labId})`}</h3>
               <button
                 onClick={() => setModalOpen(false)}
                 style={{ background: 'transparent', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}
@@ -189,7 +257,7 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                 ✕
               </button>
             </div>
-            <form onSubmit={handleCreateAgent}>
+            <form onSubmit={handleSaveAgent}>
               <div className="admin-modal-body">
                 {error && (
                   <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '8px 12px', borderRadius: '6px', fontSize: '0.85rem' }}>
@@ -215,10 +283,11 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                     <input
                       type="tel"
                       required
+                      maxLength={10}
                       className="admin-form-input"
                       placeholder="e.g. 9876543210"
-                      value={form.agentMobileNumber}
-                      onChange={(e) => setForm({ ...form, agentMobileNumber: e.target.value })}
+                      value={form.agentPhone}
+                      onChange={(e) => setForm({ ...form, agentPhone: e.target.value.replace(/\D/g, '') })}
                     />
                   </div>
                   <div className="admin-form-group">
@@ -245,7 +314,7 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                     />
                   </div>
                   <div className="admin-form-group">
-                    <label>Initial Status</label>
+                    <label>Status</label>
                     <select
                       className="admin-form-select"
                       value={form.agentStatus}
@@ -253,9 +322,20 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                     >
                       <option value="Available">Available for Dispatch</option>
                       <option value="Busy">Busy</option>
-                      <option value="Offline">Offline</option>
+                      <option value="On Leave">On Leave</option>
                     </select>
                   </div>
+                </div>
+
+                <div className="admin-form-group">
+                  <label>{editingAgent ? 'New Password (leave blank to keep current)' : 'Login Password (defaults to password123 if blank)'}</label>
+                  <input
+                    type="password"
+                    className="admin-form-input"
+                    placeholder={editingAgent ? 'Leave empty to keep existing password' : 'e.g. password123'}
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  />
                 </div>
               </div>
 
@@ -272,7 +352,7 @@ const AdminAgentsTab = ({ agents = [], currentLab = null, onRefresh }) => {
                   className="btn-admin-action btn-primary-action"
                   disabled={loading}
                 >
-                  {loading ? 'Registering…' : 'Save Phlebotomist'}
+                  {loading ? 'Saving…' : editingAgent ? 'Update Phlebotomist' : 'Save Phlebotomist'}
                 </button>
               </div>
             </form>

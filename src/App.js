@@ -57,8 +57,10 @@ const AppContent = () => {
         <Route path="/insurance" element={<InsurancePage />} />
         <Route path="/auth" element={<AuthPage />} />
         <Route path="/profile" element={<ProfilePage />} />
-        <Route path="/report" element={<ReportViewerPage />} />
-        <Route path="/report/*" element={<ReportViewerPage />} />
+        <Route path="/report" element={<ReportViewerPage mode="report" />} />
+        <Route path="/report/*" element={<ReportViewerPage mode="report" />} />
+        <Route path="/invoice" element={<ReportViewerPage mode="invoice" />} />
+        <Route path="/invoice/:orderId" element={<ReportViewerPage mode="invoice" />} />
         <Route path="/admin" element={<AdminPage />} />
         <Route path="/admin/*" element={<AdminPage />} />
       </Routes>

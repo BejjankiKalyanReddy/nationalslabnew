@@ -7,13 +7,13 @@ import {
   getLabLocationsByLabId,
   getAdminSlots,
   getLabById,
+  isJwtExpired,
   LAB_ID,
-  DEFAULT_ADMIN_TOKEN,
-  DEFAULT_ADMIN_USER,
 } from '../services/api';
 import AdminLogin from './AdminLogin';
 import AdminDashboardTab from './AdminDashboardTab';
 import AdminOrdersTab from './AdminOrdersTab';
+import AdminBookTestTab from './AdminBookTestTab';
 import AdminTestsTab from './AdminTestsTab';
 import AdminSlotsTab from './AdminSlotsTab';
 import AdminAgentsTab from './AdminAgentsTab';
@@ -27,9 +27,10 @@ const AdminPage = () => {
   // Authentication State with automatic upgrade of legacy/malformed tokens
   const [adminToken, setAdminToken] = useState(() => {
     const saved = localStorage.getItem('adminToken');
-    if (saved && (!saved.includes('.') || saved.split('.').length !== 3)) {
-      localStorage.setItem('adminToken', DEFAULT_ADMIN_TOKEN);
-      return DEFAULT_ADMIN_TOKEN;
+    if (saved && isJwtExpired(saved)) {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      return null;
     }
     return saved || null;
   });
@@ -37,18 +38,26 @@ const AdminPage = () => {
   const [adminUser, setAdminUser] = useState(() => {
     try {
       const saved = localStorage.getItem('adminUser');
-      const parsed = saved ? JSON.parse(saved) : null;
-      if (parsed && (!parsed.adminId || parsed.adminId === 440287)) {
-        localStorage.setItem('adminUser', JSON.stringify(DEFAULT_ADMIN_USER));
-        return DEFAULT_ADMIN_USER;
-      }
-      return parsed;
+      return saved ? JSON.parse(saved) : null;
     } catch (_) {
       return null;
     }
   });
 
+  // Global listener to log out cleanly if any API detects an expired or invalid admin JWT
+  useEffect(() => {
+    const handleExpired = () => {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      setAdminToken(null);
+      setAdminUser(null);
+    };
+    window.addEventListener('admin-session-expired', handleExpired);
+    return () => window.removeEventListener('admin-session-expired', handleExpired);
+  }, []);
+
   const [activeTab, setActiveTab] = useState('dashboard');
+  const [editingOrderForDesk, setEditingOrderForDesk] = useState(null);
   const [currentLab, setCurrentLab] = useState(null);
   const [orders, setOrders] = useState([]);
   const [tests, setTests] = useState([]);
@@ -201,6 +210,14 @@ const AdminPage = () => {
           </button>
 
           <button
+            className={`sidebar-nav-item ${activeTab === 'book-test' ? 'active' : ''}`}
+            onClick={() => setActiveTab('book-test')}
+          >
+            <span className="sidebar-nav-icon">🩺</span>
+            <span>Book Test (Front Desk)</span>
+          </button>
+
+          <button
             className={`sidebar-nav-item ${activeTab === 'tests' ? 'active' : ''}`}
             onClick={() => setActiveTab('tests')}
           >
@@ -272,6 +289,7 @@ const AdminPage = () => {
             <h2>
               {activeTab === 'dashboard' && 'Dashboard Overview'}
               {activeTab === 'orders' && 'Patient Orders & Sample Collections'}
+              {activeTab === 'book-test' && 'Patient Registration & Direct Test Booking'}
               {activeTab === 'tests' && 'Diagnostic Tests & Pricing Catalog'}
               {activeTab === 'slots' && 'Daily Appointment Time Slots'}
               {activeTab === 'agents' && 'Phlebotomist Field Personnel'}
@@ -331,6 +349,16 @@ const AdminPage = () => {
               labLocations={labLocations}
               currentLab={currentLab}
               onNavigateTab={(tab) => setActiveTab(tab)}
+              onLabUpdated={(updatedLab) => {
+                if (updatedLab) setCurrentLab(updatedLab);
+              }}
+              onRefresh={refreshAllData}
+              onSessionExpired={() => {
+                localStorage.removeItem('adminToken');
+                localStorage.removeItem('adminUser');
+                setAdminToken(null);
+                setAdminUser(null);
+              }}
             />
           )}
 
@@ -342,6 +370,24 @@ const AdminPage = () => {
               slots={slots}
               currentLab={currentLab}
               onRefresh={refreshAllData}
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onEditOrderInDesk={(ord) => {
+                setEditingOrderForDesk(ord);
+                setActiveTab('book-test');
+              }}
+            />
+          )}
+
+          {activeTab === 'book-test' && (
+            <AdminBookTestTab
+              tests={tests}
+              agents={agents}
+              orders={orders}
+              currentLab={currentLab}
+              initialOrder={editingOrderForDesk}
+              onClearInitialOrder={() => setEditingOrderForDesk(null)}
+              onRefresh={refreshAllData}
+              onNavigateTab={(tab) => setActiveTab(tab)}
             />
           )}
 
@@ -356,6 +402,7 @@ const AdminPage = () => {
           {activeTab === 'slots' && (
             <AdminSlotsTab
               currentLab={currentLab}
+              orders={orders}
             />
           )}
 

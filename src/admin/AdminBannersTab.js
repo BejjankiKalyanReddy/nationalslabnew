@@ -65,7 +65,7 @@ const AdminBannersTab = ({ currentLab = null }) => {
       const bannerUrl = upRes.url || upRes.fileUrl;
       await createBanner({
         labId: labId,
-        bannerUrl: bannerUrl,
+        imageUrl: bannerUrl,
         title: title || 'Promotional Offer',
       });
       setModalOpen(false);
@@ -143,7 +143,7 @@ const AdminBannersTab = ({ currentLab = null }) => {
                 }}
               >
                 <img
-                  src={b.bannerUrl || b.image}
+                  src={b.imageUrl || b.bannerUrl || b.image}
                   alt="Banner"
                   style={{ width: '100%', height: '160px', objectFit: 'cover' }}
                 />

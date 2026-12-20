@@ -547,7 +547,10 @@
 .status-booked { background: #e0f2fe; color: #0369a1; }
 .status-enroute { background: #fef9c3; color: #a16207; }
 .status-arrived { background: #dbeafe; color: #1d4ed8; }
+.status-samplecollected,
 .status-collected { background: #f3e8ff; color: #7e22ce; }
+.status-samplereceived,
+.status-received { background: #e0e7ff; color: #3730a3; }
 .status-reportsready,
 .status-completed { background: #dcfce7; color: #15803d; }
 .status-cancelled { background: #fee2e2; color: #b91c1c; }

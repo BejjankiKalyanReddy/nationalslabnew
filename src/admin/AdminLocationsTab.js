@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { createLabLocation, deleteLabLocation, LAB_ID } from '../services/api';
+import { createLabLocation, updateLabLocation, deleteLabLocation, LAB_ID } from '../services/api';
 
 const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) => {
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingLoc, setEditingLoc] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -22,6 +23,7 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
   const labId = currentLab?.labId || LAB_ID;
 
   const handleOpenAdd = () => {
+    setEditingLoc(null);
     setForm({
       addressLine1: '',
       addressLine2: '',
@@ -38,6 +40,24 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
     setModalOpen(true);
   };
 
+  const handleOpenEdit = (loc) => {
+    setEditingLoc(loc);
+    setForm({
+      addressLine1: loc.addressLine1 || '',
+      addressLine2: loc.addressLine2 || '',
+      city: loc.city || 'Bhainsa',
+      state: loc.state || 'Telangana',
+      country: loc.country || 'India',
+      postalCode: loc.postalCode || '',
+      latitude: loc.latitude ?? 12.12344,
+      longitude: loc.longitude ?? 12.12344,
+      altitude: loc.altitude ?? 12.12344,
+      accuracy: loc.accuracy ?? 12.12344,
+    });
+    setError('');
+    setModalOpen(true);
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
     if (!form.postalCode || form.postalCode.length < 6) {
@@ -48,6 +68,7 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
     setError('');
 
     const payload = {
+      ...(editingLoc ? { locationId: editingLoc.locationId } : {}),
       labId: labId,
       addressLine1: form.addressLine1 || form.city,
       addressLine2: form.addressLine2 || '',
@@ -62,11 +83,15 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
     };
 
     try {
-      await createLabLocation(payload);
+      if (editingLoc) {
+        await updateLabLocation(payload);
+      } else {
+        await createLabLocation(payload);
+      }
       setModalOpen(false);
       onRefresh();
     } catch (err) {
-      setError(err.message || 'Failed to add service location');
+      setError(err.message || 'Failed to save service location');
     } finally {
       setLoading(false);
     }
@@ -152,12 +177,20 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
                       </span>
                     </td>
                     <td>
-                      <button
-                        className="btn-table-action btn-delete"
-                        onClick={() => handleDelete(loc)}
-                      >
-                        Remove
-                      </button>
+                      <div className="table-actions">
+                        <button
+                          className="btn-table-action btn-view"
+                          onClick={() => handleOpenEdit(loc)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          className="btn-table-action btn-delete"
+                          onClick={() => handleDelete(loc)}
+                        >
+                          Remove
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -172,7 +205,7 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
         <div className="admin-modal-overlay" onClick={() => setModalOpen(false)}>
           <div className="admin-modal-box" onClick={(e) => e.stopPropagation()}>
             <div className="admin-modal-header">
-              <h3>Add New Coverage Zone (Lab #{labId})</h3>
+              <h3>{editingLoc ? `Edit Coverage Zone #${editingLoc.locationId}` : `Add New Coverage Zone (Lab #${labId})`}</h3>
               <button
                 onClick={() => setModalOpen(false)}
                 style={{ background: 'transparent', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}
@@ -264,7 +297,7 @@ const AdminLocationsTab = ({ labLocations = [], currentLab = null, onRefresh }) 
                   className="btn-admin-action btn-primary-action"
                   disabled={loading}
                 >
-                  {loading ? 'Adding…' : 'Add Coverage Area'}
+                  {loading ? 'Saving…' : editingLoc ? 'Update Coverage Area' : 'Add Coverage Area'}
                 </button>
               </div>
             </form>

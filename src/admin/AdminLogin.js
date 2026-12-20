@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { adminLogin, DEFAULT_ADMIN_TOKEN, DEFAULT_ADMIN_USER } from '../services/api';
+import { adminLogin, DEFAULT_ADMIN_USER } from '../services/api';
 
 const AdminLogin = ({ onLoginSuccess }) => {
   const [email, setEmail] = useState('admin@nationalslab.com');
@@ -28,12 +28,7 @@ const AdminLogin = ({ onLoginSuccess }) => {
     } catch (err) {
       console.warn('Backend login warning:', err);
       const errMsg = err.message || (typeof err === 'string' ? err : 'Authentication failed');
-      // If the backend indicates approval status pending, offer immediate bypass for NationalsLab manager
-      if (errMsg.toLowerCase().includes('pending approval') || errMsg.toLowerCase().includes('invalid')) {
-        setError(`${errMsg}. (Tip: Use "Quick Direct Login" below for pre-authorized operations)`);
-      } else {
-        setError(errMsg);
-      }
+      setError(errMsg);
     } finally {
       setLoading(false);
     }

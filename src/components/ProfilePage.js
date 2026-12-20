@@ -12,7 +12,9 @@ import {
   getFamilyProfiles,
   createFamilyProfile,
   deleteFamilyProfile,
+  downloadOrderInvoice,
 } from '../services/api';
+import { calcAgeFromDob, extractAgeFields, buildAgePayload, formatAgeDisplay } from '../utils/ageUtils';
 
 const ProfilePage = () => {
   const { user, updateUserData, logout } = useAuth();
@@ -48,7 +50,12 @@ const ProfilePage = () => {
     fullname: '',
     mobile: '',
     relation: 'SELF',
+    ageMode: 'age',
     age: '',
+    ageYears: '',
+    ageMonths: '',
+    ageDays: '',
+    dob: '',
     gender: 'MALE',
   });
 
@@ -73,11 +80,19 @@ const ProfilePage = () => {
     try {
       const data = await getUserById(user.user_id);
       setProfileData(data);
+      const a = extractAgeFields(data);
       setProfileForm({
         user_id: data.user_id,
         fullname: data.fullname || '',
         email: data.email || '',
         mobileNumber: data.mobileNumber || '',
+        ageMode: a.ageMode,
+        age: a.ageYears,
+        ageYears: a.ageYears,
+        ageMonths: a.ageMonths,
+        ageDays: a.ageDays,
+        dob: a.dob,
+        gender: data.gender || '',
       });
     } catch (e) {
       setError('Failed to load profile');
@@ -124,8 +139,9 @@ const ProfilePage = () => {
 
   const handleFamilySubmit = async (e) => {
     e.preventDefault();
-    if (!familyForm.fullname || !familyForm.mobile || !familyForm.age) {
-      setError('Please fill in name, mobile, and age');
+    const agePayload = buildAgePayload(familyForm);
+    if (!familyForm.fullname || !familyForm.mobile || (agePayload.age === null && !agePayload.dob)) {
+      setError('Please fill in name, mobile, and age or DOB');
       return;
     }
     setSaving(true);
@@ -136,11 +152,22 @@ const ProfilePage = () => {
         fullname: familyForm.fullname,
         mobile: familyForm.mobile,
         relation: familyForm.relation,
-        age: parseInt(familyForm.age),
+        ...agePayload,
         gender: familyForm.gender,
       });
       setShowFamilyForm(false);
-      setFamilyForm({ fullname: '', mobile: '', relation: 'SELF', age: '', gender: 'MALE' });
+      setFamilyForm({
+        fullname: '',
+        mobile: '',
+        relation: 'SELF',
+        ageMode: 'age',
+        age: '',
+        ageYears: '',
+        ageMonths: '',
+        ageDays: '',
+        dob: '',
+        gender: 'MALE',
+      });
       await loadFamily();
       setSuccess('Family profile added successfully!');
       setTimeout(() => setSuccess(''), 3000);
@@ -169,7 +196,12 @@ const ProfilePage = () => {
     setError('');
     setSuccess('');
     try {
-      const updated = await updateUser(profileForm);
+      const agePayload = buildAgePayload(profileForm);
+      const updated = await updateUser({
+        ...profileForm,
+        ...agePayload,
+        gender: profileForm.gender || null,
+      });
       updateUserData(updated);
       setProfileData(updated);
       setEditProfile(false);
@@ -234,14 +266,22 @@ const ProfilePage = () => {
   };
 
   const getStatusColor = (status) => {
+    const key = (status || '').toUpperCase();
     const map = {
       PENDING: '#f59e0b',
+      BOOKED: '#0284c7',
       CONFIRMED: '#3b82f6',
+      'EN-ROUTE': '#d97706',
+      ARRIVED: '#2563eb',
+      'SAMPLE COLLECTED': '#8b5cf6',
+      SAMPLE_COLLECTED: '#8b5cf6',
+      RECEIVED: '#4f46e5',
+      'SAMPLE RECEIVED': '#4f46e5',
+      'REPORTS READY': '#10b981',
       COMPLETED: '#10b981',
       CANCELLED: '#ef4444',
-      SAMPLE_COLLECTED: '#8b5cf6',
     };
-    return map[status] || '#6b7280';
+    return map[key] || '#6b7280';
   };
 
   const handleLogout = () => {
@@ -328,6 +368,83 @@ const ProfilePage = () => {
                     <label>Mobile Number</label>
                     <input type="tel" value={profileForm.mobileNumber} disabled />
                   </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '12px' }}>
+                    <div className="form-group">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="radio"
+                          name="profileAgeMode"
+                          checked={profileForm.ageMode !== 'dob'}
+                          onChange={() => setProfileForm((p) => ({ ...p, ageMode: 'age', dob: '' }))}
+                        />
+                        <span>Age (Y / M / D)</span>
+                      </label>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                        <input
+                          type="number"
+                          min="0"
+                          max="125"
+                          disabled={profileForm.ageMode === 'dob'}
+                          value={profileForm.ageYears || ''}
+                          placeholder="Yrs"
+                          onChange={(e) => setProfileForm((p) => ({ ...p, ageMode: 'age', dob: '', ageYears: e.target.value, age: e.target.value }))}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="11"
+                          disabled={profileForm.ageMode === 'dob'}
+                          value={profileForm.ageMonths || ''}
+                          placeholder="Mos"
+                          onChange={(e) => setProfileForm((p) => ({ ...p, ageMode: 'age', dob: '', ageMonths: e.target.value }))}
+                        />
+                        <input
+                          type="number"
+                          min="0"
+                          max="31"
+                          disabled={profileForm.ageMode === 'dob'}
+                          value={profileForm.ageDays || ''}
+                          placeholder="Days"
+                          onChange={(e) => setProfileForm((p) => ({ ...p, ageMode: 'age', dob: '', ageDays: e.target.value }))}
+                        />
+                      </div>
+                    </div>
+                    <div className="form-group">
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="radio"
+                          name="profileAgeMode"
+                          checked={profileForm.ageMode === 'dob'}
+                          onChange={() => setProfileForm((p) => ({ ...p, ageMode: 'dob' }))}
+                        />
+                        <span>DOB</span>
+                      </label>
+                      <input
+                        type="date"
+                        max={new Date().toISOString().split('T')[0]}
+                        value={profileForm.dob || ''}
+                        onFocus={() => setProfileForm((p) => ({ ...p, ageMode: 'dob' }))}
+                        onChange={(e) => {
+                          const d = e.target.value;
+                          const c = calcAgeFromDob(d);
+                          setProfileForm((p) => ({ ...p, ageMode: 'dob', dob: d, ageYears: c.ageYears, ageMonths: c.ageMonths, ageDays: c.ageDays, age: c.ageYears }));
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="form-group">
+                    <label>Gender</label>
+                    <select
+                      value={profileForm.gender || ''}
+                      onChange={(e) => setProfileForm((p) => ({ ...p, gender: e.target.value }))}
+                      style={{ width: '100%', padding: '0.65rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.95rem', background: '#fff' }}
+                    >
+                      <option value="">Select</option>
+                      <option value="Male">Male</option>
+                      <option value="Female">Female</option>
+                      <option value="Other">Other</option>
+                    </select>
+                  </div>
                   <div className="form-actions">
                     <button type="submit" className="save-btn" disabled={saving}>
                       {saving ? 'Saving…' : '✅ Save Changes'}
@@ -350,6 +467,16 @@ const ProfilePage = () => {
                   <div className="detail-row">
                     <span className="detail-label">📱 Mobile</span>
                     <span className="detail-value">{profileData?.mobileNumber || '—'}</span>
+                  </div>
+                  <div className="detail-row">
+                    <span className="detail-label">🎂 Age / DOB / Gender</span>
+                    <span className="detail-value">
+                      {[
+                        formatAgeDisplay(profileData),
+                        profileData?.dob ? `DOB: ${String(profileData.dob).slice(0, 10)}` : '',
+                        profileData?.gender || '',
+                      ].filter(Boolean).join(' / ') || '—'}
+                    </span>
                   </div>
                   <div className="detail-row">
                     <span className="detail-label">💰 Wallet</span>
@@ -384,8 +511,8 @@ const ProfilePage = () => {
             <div className="orders-list">
               {orders.map((order) => {
                 const status = (order.orderStatus || 'PENDING').toUpperCase();
-                const isCollected = status === 'SAMPLE COLLECTED' || status === 'COMPLETED' || order.otpCode === 'VERIFIED';
-                const isCompleted = status === 'COMPLETED';
+                const isCollected = status === 'SAMPLE COLLECTED' || status === 'RECEIVED' || status === 'SAMPLE RECEIVED' || status === 'COMPLETED' || status === 'REPORTS READY' || order.otpCode === 'VERIFIED';
+                const isCompleted = status === 'COMPLETED' || status === 'REPORTS READY';
 
                 return (
                   <div key={order.orderId} className="order-card-enhanced">
@@ -468,9 +595,21 @@ const ProfilePage = () => {
                         <span className="info-val">{order.addressDetails}</span>
                       </div>
                       <div className="order-info-item">
-                        <span className="info-label">💳 Payment Method</span>
-                        <span className="info-val">{order.paymentMode} ({order.paymentStatus})</span>
+                        <span className="info-label">💳 Payment Breakdown</span>
+                        <span className="info-val">
+                          {order.paymentMode} ({order.paymentStatus}) • Paid: <strong style={{ color: '#16a34a' }}>₹{order.paidAmount ?? (order.paymentStatus === 'PAID' ? order.totalAmount : 0)}</strong> • Remaining: <strong style={{ color: (order.remainingAmount ?? (order.paymentStatus === 'PAID' ? 0 : order.totalAmount)) > 0 ? '#dc2626' : '#16a34a' }}>₹{order.remainingAmount ?? (order.paymentStatus === 'PAID' ? 0 : order.totalAmount)}</strong>
+                        </span>
                       </div>
+                      {(order.collectedAt || order.receivedAt || order.reportedAt) && (
+                        <div className="order-info-item" style={{ gridColumn: '1 / -1' }}>
+                          <span className="info-label">⏱️ Sample &amp; Report Timeline</span>
+                          <span className="info-val" style={{ fontSize: '0.84rem', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                            {order.collectedAt && <span>🧪 Collected: {new Date(order.collectedAt).toLocaleString('en-IN')}</span>}
+                            {order.receivedAt && <span>📦 Lab Received: {new Date(order.receivedAt).toLocaleString('en-IN')}</span>}
+                            {order.reportedAt && <span>📄 Reported: {new Date(order.reportedAt).toLocaleString('en-IN')}</span>}
+                          </span>
+                        </div>
+                      )}
                       <div className="order-info-item">
                         <span className="info-label">💰 Total Amount</span>
                         <span className="info-val highlight">₹{order.totalAmount}</span>
@@ -493,6 +632,20 @@ const ProfilePage = () => {
 
                     {/* Action Links */}
                     <div className="order-actions-bar">
+                      <button
+                        type="button"
+                        className="btn-download-report"
+                        style={{ background: '#0ea5e9', color: '#fff', border: 'none', cursor: 'pointer' }}
+                        onClick={async () => {
+                          try {
+                            await downloadOrderInvoice(order.orderId);
+                          } catch (err) {
+                            alert(err.message || 'Could not download invoice PDF');
+                          }
+                        }}
+                      >
+                        🧾 Download Invoice (PDF)
+                      </button>
                       {order.reportUrl && (
                         <a
                           href={order.reportUrl}
@@ -701,18 +854,6 @@ const ProfilePage = () => {
                     </select>
                   </div>
                   <div className="form-group">
-                    <label>Age *</label>
-                    <input
-                      type="number"
-                      required
-                      min="1"
-                      max="120"
-                      placeholder="e.g. 35"
-                      value={familyForm.age}
-                      onChange={(e) => setFamilyForm((p) => ({ ...p, age: e.target.value }))}
-                    />
-                  </div>
-                  <div className="form-group">
                     <label>Gender *</label>
                     <select
                       value={familyForm.gender}
@@ -722,6 +863,71 @@ const ProfilePage = () => {
                       <option value="FEMALE">Female</option>
                       <option value="OTHER">Other</option>
                     </select>
+                  </div>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '12px', marginBottom: '10px' }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="familyAgeMode"
+                        checked={familyForm.ageMode !== 'dob'}
+                        onChange={() => setFamilyForm((p) => ({ ...p, ageMode: 'age', dob: '' }))}
+                      />
+                      <span>Age (Y / M / D) *</span>
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                      <input
+                        type="number"
+                        min="0"
+                        max="120"
+                        disabled={familyForm.ageMode === 'dob'}
+                        placeholder="Yrs"
+                        value={familyForm.ageYears}
+                        onChange={(e) => setFamilyForm((p) => ({ ...p, ageMode: 'age', dob: '', ageYears: e.target.value, age: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="11"
+                        disabled={familyForm.ageMode === 'dob'}
+                        placeholder="Mos"
+                        value={familyForm.ageMonths}
+                        onChange={(e) => setFamilyForm((p) => ({ ...p, ageMode: 'age', dob: '', ageMonths: e.target.value }))}
+                      />
+                      <input
+                        type="number"
+                        min="0"
+                        max="31"
+                        disabled={familyForm.ageMode === 'dob'}
+                        placeholder="Days"
+                        value={familyForm.ageDays}
+                        onChange={(e) => setFamilyForm((p) => ({ ...p, ageMode: 'age', dob: '', ageDays: e.target.value }))}
+                      />
+                    </div>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="familyAgeMode"
+                        checked={familyForm.ageMode === 'dob'}
+                        onChange={() => setFamilyForm((p) => ({ ...p, ageMode: 'dob' }))}
+                      />
+                      <span>DOB</span>
+                    </label>
+                    <input
+                      type="date"
+                      max={new Date().toISOString().split('T')[0]}
+                      value={familyForm.dob}
+                      onFocus={() => setFamilyForm((p) => ({ ...p, ageMode: 'dob' }))}
+                      onChange={(e) => {
+                        const d = e.target.value;
+                        const c = calcAgeFromDob(d);
+                        setFamilyForm((p) => ({ ...p, ageMode: 'dob', dob: d, ageYears: c.ageYears, ageMonths: c.ageMonths, ageDays: c.ageDays, age: c.ageYears }));
+                      }}
+                    />
                   </div>
                 </div>
 
@@ -765,7 +971,8 @@ const ProfilePage = () => {
                       <span className="family-relation-badge">{member.relation}</span>
                     </div>
                     <p className="family-sub">
-                      <span>🎂 {member.age} yrs</span> • <span>⚥ {member.gender}</span>
+                      <span>🎂 {formatAgeDisplay(member) || `${member.age} yrs`}</span>
+                      {member.dob ? ` (DOB: ${String(member.dob).slice(0, 10)})` : ''} • <span>⚥ {member.gender}</span>
                     </p>
                     <p className="family-mobile">📱 {member.mobile}</p>
                   </div>

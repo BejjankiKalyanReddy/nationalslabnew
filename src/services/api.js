@@ -20,14 +20,38 @@ export const DEFAULT_ADMIN_USER = {
   approvalStatus: 'APPROVED',
 };
 
+// Helper to check if a JWT string is expired
+export const isJwtExpired = (token) => {
+  if (!token || !token.includes('.') || token.split('.').length !== 3) return true;
+  try {
+    const base64Url = token.split('.')[1];
+    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=');
+    const payload = JSON.parse(atob(padded));
+    if (payload && typeof payload.exp === 'number') {
+      return payload.exp * 1000 <= Date.now();
+    }
+    return false;
+  } catch {
+    return true;
+  }
+};
+
 // Helper to get auth headers (checks admin token first if present, then regular auth token)
 const getAuthHeaders = () => {
-  let token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
-  // Check if token is invalid or malformed (e.g. legacy demo string with no periods)
-  if (token && (!token.includes('.') || token.split('.').length !== 3)) {
-    token = DEFAULT_ADMIN_TOKEN;
-    localStorage.setItem('adminToken', DEFAULT_ADMIN_TOKEN);
+  const adminToken = localStorage.getItem('adminToken');
+  if (adminToken) {
+    if (isJwtExpired(adminToken)) {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('admin-session-expired'));
+      }
+      return {};
+    }
+    return { Authorization: `Bearer ${adminToken}` };
   }
+  const token = localStorage.getItem('authToken');
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
@@ -55,6 +79,13 @@ const request = async (method, path, body = null, params = null) => {
   if (!res.ok) {
     let errorText = '';
     try { errorText = await res.text(); } catch (_) { }
+    if (res.status === 401 && localStorage.getItem('adminToken') && !cleanPath.includes('/lab-admin/login')) {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('admin-session-expired'));
+      }
+    }
     throw { status: res.status, message: errorText || res.statusText };
   }
   const text = await res.text();
@@ -147,7 +178,7 @@ export const uploadFile = async (file, folder = 'prescriptions', customFilename 
     if (customFilename) formData.append('customFilename', customFilename);
   }
   if (folder) formData.append('folder', folder);
-  const token = localStorage.getItem('authToken');
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
   const res = await fetch(`${BASE_URL}/api/upload`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -182,6 +213,49 @@ export const getAllLabs = () =>
 export const getLabByAdminToken = () =>
   request('GET', '/api/lab/labbyadmin');
 
+export const lookupUserByMobile = (mobile) =>
+  request('GET', '/api/user/lookup-by-mobile', null, { mobile });
+
+export const updateLabInvoiceTemplate = async (labId = LAB_ID, templateUrl = '') => {
+  const token = localStorage.getItem('adminToken');
+  if (!token || isJwtExpired(token)) {
+    const err = new Error('Your admin session has expired. Please sign in again.');
+    err.isSessionExpired = true;
+    throw err;
+  }
+  const url = new URL(`${BASE_URL}/api/lab/update-template`);
+  url.searchParams.append('labId', String(labId));
+  const res = await fetch(url.toString(), {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'text/plain',
+      Authorization: `Bearer ${token}`,
+    },
+    body: templateUrl || '',
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    if (res.status === 401 || /expired|jwt expired/i.test(errText)) {
+      const err = new Error('Your admin session has expired. Please sign in again.');
+      err.isSessionExpired = true;
+      throw err;
+    }
+    throw new Error(errText || 'Failed to update lab invoice template');
+  }
+  return await res.json();
+};
+
+export const uploadLabInvoiceTemplate = async (labId = LAB_ID, file) => {
+  const ext = file?.name?.includes('.') ? file.name.split('.').pop().toLowerCase() : 'png';
+  const ts = Date.now();
+  const uploaded = await uploadFile(file, 'invoices', `invoice_${labId}_${ts}.${ext}`);
+  const fileUrl = uploaded?.url || uploaded?.fileUrl || '';
+  if (!fileUrl) {
+    throw new Error('Invoice template upload did not return a URL');
+  }
+  return await updateLabInvoiceTemplate(labId, fileUrl);
+};
+
 // ─── Lab Admin Authentication ────────────────────────────────────────────────
 export const adminLogin = (email, password) =>
   request('GET', '/api/lab-admin/login', null, { email, password });
@@ -196,6 +270,9 @@ export const getLabAdminByToken = () =>
 export const getOrdersByLab = (labId = LAB_ID) =>
   request('GET', `/api/orders/lab/${labId}`);
 
+export const adminUpdateOrder = (orderId, orderPayload) =>
+  request('PUT', `/api/orders/admin-update/${orderId}`, orderPayload);
+
 export const updateOrderStatus = (orderId, status, agentName = null, agentPhone = null, reportUrl = null) =>
   request('PUT', '/api/orders/update-status', null, {
     orderId,
@@ -205,8 +282,13 @@ export const updateOrderStatus = (orderId, status, agentName = null, agentPhone 
     ...(reportUrl ? { reportUrl } : {}),
   });
 
-export const confirmOrderPayment = (orderId, collectedBy = 'LAB_ADMIN') =>
-  request('PUT', '/api/orders/confirm-payment', null, { orderId, collectedBy });
+export const confirmOrderPayment = (orderId, collectedBy = 'LAB_ADMIN', amount = null, paymentMode = null) =>
+  request('PUT', '/api/orders/confirm-payment', null, {
+    orderId,
+    collectedBy,
+    ...(amount !== null && amount !== undefined ? { amount } : {}),
+    ...(paymentMode ? { paymentMode } : {}),
+  });
 
 export const verifyOrderOtp = (orderId, otp) =>
   request('POST', '/api/orders/verify-otp', null, { orderId, otp });
@@ -234,16 +316,19 @@ export const bulkUploadTests = async (file, labId = LAB_ID) => {
   formData.append('file', file);
   formData.append('labId', String(labId));
 
-  const token = localStorage.getItem('adminToken') || DEFAULT_ADMIN_TOKEN;
+  const token = localStorage.getItem('adminToken');
   const res = await fetch(`${BASE_URL}/api/test/bulk-upload`, {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
     body: formData,
   });
 
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      window.dispatchEvent(new Event('admin-session-expired'));
+    }
     let errorText = '';
     try { errorText = await res.text(); } catch (_) { }
     throw new Error(errorText || 'Bulk upload failed');
@@ -267,7 +352,7 @@ export const getAgentsByLab = (labId = LAB_ID) =>
   request('GET', `/api/agents/admin/lab/${labId}`);
 
 export const approveAgent = (agentId, approve = true) =>
-  request('GET', '/api/agents/admin/approve', null, { agentId, approve });
+  request('PUT', '/api/agents/admin/approve', null, { agentId, approve });
 
 export const createAgent = (agent) =>
   request('POST', '/api/agents/admin/create', agent);
@@ -302,7 +387,7 @@ export const deleteBanner = (bannerId) =>
 export const uploadReportTemplate = async (testId, file) => {
   const formData = new FormData();
   formData.append('file', file);
-  const token = localStorage.getItem('adminToken') || DEFAULT_ADMIN_TOKEN;
+  const token = localStorage.getItem('adminToken');
   const res = await fetch(`${BASE_URL}/api/report-templates/upload/${testId}`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -310,6 +395,11 @@ export const uploadReportTemplate = async (testId, file) => {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminUser');
+      window.dispatchEvent(new Event('admin-session-expired'));
+    }
     throw new Error(data.error || 'Template PDF upload failed');
   }
   return data;
@@ -338,6 +428,108 @@ export const generateOrderReport = (orderId, payload) =>
 
 export const getTemplatePreviewUrl = (testId, page = 1, cacheBust = '') =>
   `${BASE_URL}/api/report-templates/preview/${testId}/${page}${cacheBust ? `?v=${cacheBust}` : ''}`;
+
+export const getOrderInvoiceUrl = (orderId) =>
+  `${BASE_URL}/api/orders/${orderId}/invoice`;
+
+export const downloadOrderInvoice = async (orderId) => {
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+  const res = await fetch(`${BASE_URL}/api/orders/${orderId}/invoice`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || 'Could not download invoice PDF');
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const match = /filename="?([^";]+)"?/i.exec(disp);
+  const filename = match ? match[1] : `invoice_${orderId}.pdf`;
+
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
+};
+
+export const shareOrderPdfOnWhatsApp = async ({
+  orderId,
+  mobile,
+  fullname = 'Patient',
+  labName = 'NationalsLab',
+  type = 'invoice',
+  reportUrl = null,
+}) => {
+  const targetUrl =
+    type === 'report'
+      ? reportUrl
+      : `${BASE_URL}/api/orders/${orderId}/invoice`;
+
+  if (!targetUrl) {
+    throw new Error('PDF file is not available yet.');
+  }
+
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+  const res = await fetch(targetUrl, {
+    method: 'GET',
+    headers: token && type === 'invoice' ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    throw new Error(`Could not fetch ${type} PDF file.`);
+  }
+
+  const blob = await res.blob();
+  const disp = res.headers.get('content-disposition') || '';
+  const dispMatch = /filename="?([^";]+)"?/i.exec(disp);
+  const urlName = type === 'report' ? targetUrl.split('/').pop()?.split('?')[0] : null;
+  const filename =
+    (dispMatch && dispMatch[1]) ||
+    urlName ||
+    `${type}_${orderId}.pdf`;
+
+  const pdfFile = new File([blob], filename, { type: 'application/pdf' });
+  const docLabel = type === 'report' ? 'Diagnostic Lab Report PDF' : 'Diagnostic Invoice PDF';
+
+  if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare) {
+    try {
+      if (navigator.canShare({ files: [pdfFile] })) {
+        await navigator.share({
+          files: [pdfFile],
+          title: `${docLabel} - Order #${orderId}`,
+          text: `Hello ${fullname}, please find your ${docLabel} for Order #${orderId} (${labName}) attached.`,
+        });
+        return { method: 'native-share', filename };
+      }
+    } catch (shareErr) {
+      if (shareErr?.name === 'AbortError') {
+        return { method: 'cancelled', filename };
+      }
+    }
+  }
+
+  const blobUrl = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(blobUrl);
+
+  const digits = String(mobile || '').replace(/\D/g, '');
+  if (digits.length >= 10) {
+    const intl = digits.length === 10 ? `91${digits}` : digits;
+    const msg = `Hello ${fullname}, please find your ${docLabel} for Order #${orderId} (${labName}) attached.`;
+    window.open(`https://wa.me/${intl}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
+  }
+
+  return { method: 'download-and-chat', filename };
+};
 
 export { BASE_URL, LAB_ID };
 

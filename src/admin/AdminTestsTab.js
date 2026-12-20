@@ -1802,8 +1802,16 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                                     >
                                       <option value="">Manual Input</option>
                                       <option value="patient_name">Patient Name</option>
+                                      <option value="age_gender">Age / Gender</option>
+                                      <option value="age">Age</option>
+                                      <option value="dob">Date of Birth (DOB)</option>
+                                      <option value="gender">Gender</option>
                                       <option value="mobile">Mobile</option>
+                                      <option value="referring_doctor">Referring Doctor</option>
                                       <option value="order_id">Order ID</option>
+                                      <option value="collected_at">Collected Time</option>
+                                      <option value="received_at">Received Time</option>
+                                      <option value="reported_at">Reported Time</option>
                                       <option value="date">Order Date</option>
                                       <option value="collection_type">Collection Type</option>
                                       <option value="lab_name">Lab Name</option>
@@ -1908,14 +1916,21 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                       {/* QR Code Position Config */}
                       <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.65rem', flexWrap: 'wrap', gap: '8px' }}>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 700, color: '#1e293b', cursor: 'pointer' }}>
-                            <input
-                              type="checkbox"
-                              checked={templateQrConfig.enabled !== false}
-                              onChange={(e) => setTemplateQrConfig((p) => ({ ...p, enabled: e.target.checked }))}
-                            />
-                            Embed QR Code Linking to NationalsLab Website Report
-                          </label>
+                          <div>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.88rem', fontWeight: 700, color: '#1e293b', cursor: 'pointer' }}>
+                              <input
+                                type="checkbox"
+                                checked={templateQrConfig.enabled !== false}
+                                onChange={(e) => setTemplateQrConfig((p) => ({ ...p, enabled: e.target.checked }))}
+                              />
+                              Embed QR Code Linking to NationalsLab Website Report
+                            </label>
+                            {templateQrConfig.detectedExistingQr && (
+                              <span style={{ display: 'inline-block', marginTop: '4px', fontSize: '0.75rem', fontWeight: 700, color: '#047857', background: '#d1fae5', padding: '2px 8px', borderRadius: '999px' }}>
+                                ✓ Auto-detected existing QR on sample PDF (Page {templateQrConfig.page || 1}, X:{templateQrConfig.x}, Y:{templateQrConfig.y}) — will replace automatically
+                              </span>
+                            )}
+                          </div>
 
                           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
                             <button

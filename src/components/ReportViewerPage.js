@@ -2,13 +2,20 @@ import React, { useMemo } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
 import { BASE_URL } from '../services/api';
 
-const ReportViewerPage = () => {
+const ReportViewerPage = ({ mode = 'report' }) => {
   const params = useParams();
   const [searchParams] = useSearchParams();
+  const isInvoice = mode === 'invoice';
 
   const resolvedPdfUrl = useMemo(() => {
     const directUrl = searchParams.get('url');
     if (directUrl) return directUrl;
+
+    if (isInvoice) {
+      const orderId = params.orderId || params['*'] || searchParams.get('orderId') || '';
+      if (!orderId) return '';
+      return `${BASE_URL}/api/orders/${encodeURIComponent(orderId)}/invoice?inline=true`;
+    }
 
     const wildcardPath = params['*'] || searchParams.get('file') || '';
     if (!wildcardPath) return '';
@@ -19,13 +26,25 @@ const ReportViewerPage = () => {
 
     const cleanRel = wildcardPath.replace(/^\/+/, '').replace(/^uploads\//, '');
     return `${BASE_URL}/uploads/${cleanRel}`;
-  }, [params, searchParams]);
+  }, [params, searchParams, isInvoice]);
+
+  const downloadUrl = useMemo(() => {
+    if (!resolvedPdfUrl) return '';
+    if (isInvoice && resolvedPdfUrl.includes('inline=true')) {
+      return resolvedPdfUrl.replace('inline=true', 'inline=false');
+    }
+    return resolvedPdfUrl;
+  }, [resolvedPdfUrl, isInvoice]);
 
   const filename = useMemo(() => {
+    if (isInvoice) {
+      const orderId = params.orderId || searchParams.get('orderId');
+      return orderId ? `Invoice_HC-${orderId}.pdf` : 'Diagnostic_Invoice.pdf';
+    }
     if (!resolvedPdfUrl) return 'Diagnostic_Report.pdf';
     const part = resolvedPdfUrl.split('/').pop()?.split('?')[0];
     return part || 'Diagnostic_Report.pdf';
-  }, [resolvedPdfUrl]);
+  }, [resolvedPdfUrl, isInvoice, params.orderId, searchParams]);
 
   return (
     <div style={{ maxWidth: '1050px', margin: '2rem auto', padding: '0 1rem 3rem' }}>
@@ -52,7 +71,7 @@ const ReportViewerPage = () => {
         >
           <div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(16, 185, 129, 0.18)', color: '#34d399', padding: '4px 10px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 700, marginBottom: '6px' }}>
-              ✓ NationalsLab Official Diagnostic Report
+              {isInvoice ? '✓ NationalsLab Official Diagnostic Invoice' : '✓ NationalsLab Official Diagnostic Report'}
             </div>
             <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700 }}>{filename}</h2>
           </div>
@@ -61,7 +80,7 @@ const ReportViewerPage = () => {
             {resolvedPdfUrl && (
               <>
                 <a
-                  href={resolvedPdfUrl}
+                  href={downloadUrl}
                   download={filename}
                   style={{
                     background: '#10b981',
@@ -112,13 +131,19 @@ const ReportViewerPage = () => {
 
         {!resolvedPdfUrl ? (
           <div style={{ padding: '3rem 1.5rem', textAlign: 'center', color: '#64748b' }}>
-            <h3 style={{ color: '#0f172a', marginBottom: '0.5rem' }}>Report File Not Specified</h3>
-            <p>Please scan a valid NationalsLab report QR code or open the link from your booking history.</p>
+            <h3 style={{ color: '#0f172a', marginBottom: '0.5rem' }}>
+              {isInvoice ? 'Invoice Not Specified' : 'Report File Not Specified'}
+            </h3>
+            <p>
+              {isInvoice
+                ? 'Please scan a valid NationalsLab invoice QR code or open the link from your booking history.'
+                : 'Please scan a valid NationalsLab report QR code or open the link from your booking history.'}
+            </p>
           </div>
         ) : (
           <div style={{ background: '#f1f5f9', padding: '1rem' }}>
             <iframe
-              title="Diagnostic Lab Report PDF"
+              title={isInvoice ? 'Diagnostic Lab Invoice PDF' : 'Diagnostic Lab Report PDF'}
               src={resolvedPdfUrl}
               style={{
                 width: '100%',

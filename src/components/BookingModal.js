@@ -9,6 +9,7 @@ import {
   uploadFile,
   LAB_ID,
 } from '../services/api';
+import { calcAgeFromDob, extractAgeFields, buildAgePayload } from '../utils/ageUtils';
 
 const BookingModal = ({ cart, onClose, onSuccess }) => {
   const { user } = useAuth();
@@ -25,9 +26,17 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
   const [prescriptionFile, setPrescriptionFile] = useState(null);
   const [prescriptionPreview, setPrescriptionPreview] = useState(null);
 
+  const initialUserAge = extractAgeFields(user || {});
   const [form, setForm] = useState({
     fullname: user?.fullname || '',
     mobile: user?.mobileNumber || '',
+    ageMode: initialUserAge.ageMode,
+    age: initialUserAge.ageYears,
+    ageYears: initialUserAge.ageYears,
+    ageMonths: initialUserAge.ageMonths,
+    ageDays: initialUserAge.ageDays,
+    dob: initialUserAge.dob,
+    gender: user?.gender || '',
     collectionType: 'home',
     addressDetails: '',
     selectedAddressId: '',
@@ -35,6 +44,8 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
     slotTime: '',
     slotId: null,
     paymentMode: 'CASH',
+    paymentOption: 'later', // 'later' | 'partial' | 'full'
+    paidAmount: '',
   });
 
 
@@ -58,20 +69,45 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
     } catch (_) {}
   };
 
+  const normalizeGender = (g) => {
+    if (!g) return '';
+    const u = String(g).trim().toUpperCase();
+    if (u === 'MALE' || u === 'M') return 'Male';
+    if (u === 'FEMALE' || u === 'F') return 'Female';
+    if (u === 'OTHER' || u === 'O') return 'Other';
+    return String(g).trim();
+  };
+
   const handleSelectMember = (member) => {
     if (member === 'self') {
+      const a = extractAgeFields(user || {});
       setSelectedMemberId('self');
       setForm((p) => ({
         ...p,
         fullname: user?.fullname || '',
         mobile: user?.mobileNumber || '',
+        ageMode: a.ageMode,
+        age: a.ageYears,
+        ageYears: a.ageYears,
+        ageMonths: a.ageMonths,
+        ageDays: a.ageDays,
+        dob: a.dob,
+        gender: normalizeGender(user?.gender),
       }));
     } else {
+      const a = extractAgeFields(member || {});
       setSelectedMemberId(member.profileId);
       setForm((p) => ({
         ...p,
         fullname: member.fullname,
         mobile: member.mobile,
+        ageMode: a.ageMode,
+        age: a.ageYears,
+        ageYears: a.ageYears,
+        ageMonths: a.ageMonths,
+        ageDays: a.ageDays,
+        dob: a.dob,
+        gender: normalizeGender(member.gender),
       }));
     }
   };
@@ -247,18 +283,32 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
         }
       }
 
+      const paidAmt =
+        form.paymentOption === 'full'
+          ? totalAmount
+          : form.paymentOption === 'partial'
+          ? Math.max(0, Math.min(totalAmount, parseFloat(form.paidAmount) || 0))
+          : 0;
+      const remainingAmt = Math.max(0, totalAmount - paidAmt);
+
+      const agePayload = buildAgePayload(form);
       const orderPayload = {
         userId: user.user_id || user.id,
         labId: LAB_ID,
         fullname: form.fullname,
         mobile: form.mobile,
+        ...agePayload,
+        gender: form.gender || null,
         addressDetails: form.collectionType === 'home' ? form.addressDetails : 'Clinic Visit',
         collectionType: form.collectionType,
         slotDate: form.slotDate,
         slotTime: form.slotTime,
         slotId: form.slotId || null,
-        paymentMode: form.paymentMode,
+        paymentMode: form.paymentOption === 'later' ? 'CASH' : 'ONLINE',
+        paymentStatus: remainingAmt <= 0 && totalAmount > 0 ? 'PAID' : paidAmt > 0 ? 'PARTIAL' : 'PENDING',
         totalAmount: totalAmount,
+        paidAmount: paidAmt,
+        remainingAmount: remainingAmt,
         prescriptionUrl: uploadedPrescriptionUrl,
         items: mappedItems,
       };
@@ -361,6 +411,91 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
                   onChange={(e) => setForm((p) => ({ ...p, mobile: e.target.value }))}
                   placeholder="Mobile number"
                 />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: '12px' }}>
+                <div className="form-group">
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <input
+                      type="radio"
+                      name="custBookingAgeMode"
+                      checked={form.ageMode !== 'dob'}
+                      onChange={() => setForm((p) => ({ ...p, ageMode: 'age', dob: '' }))}
+                    />
+                    <span>Age (Y / M / D)</span>
+                  </label>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px' }}>
+                    <input
+                      type="number"
+                      min="0"
+                      max="125"
+                      disabled={form.ageMode === 'dob'}
+                      value={form.ageYears}
+                      onChange={(e) => setForm((p) => ({ ...p, ageMode: 'age', dob: '', ageYears: e.target.value, age: e.target.value }))}
+                      placeholder="Yrs"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="11"
+                      disabled={form.ageMode === 'dob'}
+                      value={form.ageMonths}
+                      onChange={(e) => setForm((p) => ({ ...p, ageMode: 'age', dob: '', ageMonths: e.target.value }))}
+                      placeholder="Mos"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="31"
+                      disabled={form.ageMode === 'dob'}
+                      value={form.ageDays}
+                      onChange={(e) => setForm((p) => ({ ...p, ageMode: 'age', dob: '', ageDays: e.target.value }))}
+                      placeholder="Days"
+                    />
+                  </div>
+                </div>
+                <div className="form-group">
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <input
+                      type="radio"
+                      name="custBookingAgeMode"
+                      checked={form.ageMode === 'dob'}
+                      onChange={() => setForm((p) => ({ ...p, ageMode: 'dob' }))}
+                    />
+                    <span>Date of Birth (DOB)</span>
+                  </label>
+                  <input
+                    type="date"
+                    max={new Date().toISOString().split('T')[0]}
+                    value={form.dob}
+                    onFocus={() => setForm((p) => ({ ...p, ageMode: 'dob' }))}
+                    onChange={(e) => {
+                      const d = e.target.value;
+                      const c = calcAgeFromDob(d);
+                      setForm((p) => ({
+                        ...p,
+                        ageMode: 'dob',
+                        dob: d,
+                        ageYears: c.ageYears,
+                        ageMonths: c.ageMonths,
+                        ageDays: c.ageDays,
+                        age: c.ageYears,
+                      }));
+                    }}
+                  />
+                </div>
+              </div>
+              <div className="form-group">
+                <label>Gender</label>
+                <select
+                  value={form.gender}
+                  onChange={(e) => setForm((p) => ({ ...p, gender: e.target.value }))}
+                  style={{ width: '100%', padding: '0.65rem 0.75rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.95rem', background: '#fff' }}
+                >
+                  <option value="">Select gender</option>
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                  <option value="Other">Other</option>
+                </select>
               </div>
               <div className="form-group">
                 <label>Collection Type *</label>
@@ -576,13 +711,63 @@ const BookingModal = ({ cart, onClose, onSuccess }) => {
                     </span>
                   </div>
                 )}
-                <div className="confirm-row">
-                  <span>💳 Payment</span>
-                  <span>Cash on Collection</span>
+                <div className="form-group" style={{ marginTop: '0.75rem' }}>
+                  <label>Payment Option</label>
+                  <div className="radio-group" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                    <label className="radio-label">
+                      <input
+                        type="radio"
+                        checked={form.paymentOption === 'later'}
+                        onChange={() => setForm((p) => ({ ...p, paymentOption: 'later', paidAmount: '' }))}
+                      />
+                      Pay on Collection (Due ₹{totalAmount})
+                    </label>
+                    <label className="radio-label">
+                      <input
+                        type="radio"
+                        checked={form.paymentOption === 'partial'}
+                        onChange={() => setForm((p) => ({ ...p, paymentOption: 'partial', paidAmount: String(Math.round(totalAmount / 2)) }))}
+                      />
+                      Pay Partial Advance
+                    </label>
+                    <label className="radio-label">
+                      <input
+                        type="radio"
+                        checked={form.paymentOption === 'full'}
+                        onChange={() => setForm((p) => ({ ...p, paymentOption: 'full', paidAmount: String(totalAmount) }))}
+                      />
+                      Pay Full Now (₹{totalAmount})
+                    </label>
+                  </div>
                 </div>
+                {form.paymentOption === 'partial' && (
+                  <div className="form-group" style={{ marginTop: '0.5rem' }}>
+                    <label>Advance Amount to Pay Now (₹) *</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max={totalAmount}
+                      value={form.paidAmount}
+                      onChange={(e) => setForm((p) => ({ ...p, paidAmount: e.target.value }))}
+                      placeholder={`Up to ₹${totalAmount}`}
+                    />
+                  </div>
+                )}
                 <div className="confirm-row total-row">
                   <span>💰 Total Amount</span>
                   <span>₹{totalAmount}</span>
+                </div>
+                <div className="confirm-row">
+                  <span>✅ Paid Amount</span>
+                  <span style={{ color: '#16a34a', fontWeight: 700 }}>
+                    ₹{form.paymentOption === 'full' ? totalAmount : form.paymentOption === 'partial' ? Math.max(0, Math.min(totalAmount, parseFloat(form.paidAmount) || 0)) : 0}
+                  </span>
+                </div>
+                <div className="confirm-row">
+                  <span>⏳ Remaining Balance</span>
+                  <span style={{ color: '#dc2626', fontWeight: 700 }}>
+                    ₹{Math.max(0, totalAmount - (form.paymentOption === 'full' ? totalAmount : form.paymentOption === 'partial' ? Math.max(0, Math.min(totalAmount, parseFloat(form.paidAmount) || 0)) : 0))}
+                  </span>
                 </div>
               </div>
 

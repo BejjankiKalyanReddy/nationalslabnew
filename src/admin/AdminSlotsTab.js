@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { getAdminSlots, createBatchSlots, deleteAdminSlot, LAB_ID } from '../services/api';
 
 const TIME_WINDOW_MAP = {
@@ -51,10 +51,25 @@ const formatSlotTime = (s) => {
   return 'Operational Window';
 };
 
-const AdminSlotsTab = ({ currentLab = null }) => {
+const getTodayIso = () => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const AdminSlotsTab = ({ currentLab = null, orders = [] }) => {
+  const todayStr = getTodayIso();
   const [slots, setSlots] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [selectedDate, setSelectedDate] = useState('');
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [showPastSlots, setShowPastSlots] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(todayStr);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
   const [modalOpen, setModalOpen] = useState(false);
   const [actionLoading, setActionLoading] = useState(false);
   const [error, setError] = useState('');
@@ -84,7 +99,19 @@ const AdminSlotsTab = ({ currentLab = null }) => {
     setLoading(true);
     try {
       const data = await getAdminSlots(labId);
-      setSlots(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data) ? data : [];
+      setSlots(list);
+
+      // Snap selectedDate to today if it has slots, else nearest upcoming date with slots
+      const upcomingDates = Array.from(
+        new Set(list.map((s) => s.slotDate).filter((d) => d && d >= todayStr))
+      ).sort();
+      if (upcomingDates.length > 0 && !upcomingDates.includes(selectedDate)) {
+        const pick = upcomingDates.includes(todayStr) ? todayStr : upcomingDates[0];
+        setSelectedDate(pick);
+        const dt = new Date(pick + 'T00:00:00');
+        setCalendarMonth(new Date(dt.getFullYear(), dt.getMonth(), 1));
+      }
     } catch (err) {
       console.warn('Error loading slots:', err);
       setSlots([]);
@@ -97,13 +124,15 @@ const AdminSlotsTab = ({ currentLab = null }) => {
     loadSlots();
   }, [labId]);
 
-  // Generate next 7 days helper
   const getNext14Days = () => {
     const list = [];
     for (let i = 0; i < 14; i++) {
       const d = new Date();
       d.setDate(d.getDate() + i);
-      list.push(d.toISOString().split('T')[0]);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      list.push(`${y}-${m}-${day}`);
     }
     return list;
   };
@@ -125,8 +154,7 @@ const AdminSlotsTab = ({ currentLab = null }) => {
   };
 
   const handleSelectAllNext7Days = () => {
-    const next7 = getNext14Days().slice(0, 7);
-    setBatchDates(next7);
+    setBatchDates(getNext14Days().slice(0, 7));
   };
 
   const handleCreateBatch = async (e) => {
@@ -143,7 +171,6 @@ const AdminSlotsTab = ({ currentLab = null }) => {
     setActionLoading(true);
     setError('');
 
-    // Construct batch payload matching backend TimeSlotModel
     const batchList = [];
     batchDates.forEach((date) => {
       selectedTimes.forEach((time) => {
@@ -162,6 +189,9 @@ const AdminSlotsTab = ({ currentLab = null }) => {
     try {
       await createBatchSlots(batchList);
       setModalOpen(false);
+      if (batchDates[0]) {
+        setSelectedDate(batchDates[0]);
+      }
       loadSlots();
     } catch (err) {
       setError(err.message || 'Failed to create slot batch');
@@ -180,40 +210,148 @@ const AdminSlotsTab = ({ currentLab = null }) => {
     }
   };
 
-  const filteredSlots = selectedDate
-    ? slots.filter((s) => s.slotDate === selectedDate)
-    : slots;
+  const handleBulkDeletePastSlots = async () => {
+    const pastSlots = slots.filter((s) => s.slotDate && s.slotDate < todayStr);
+    if (pastSlots.length === 0) return;
+    if (!window.confirm(`Delete all ${pastSlots.length} outdated past slots (before ${todayStr})?`)) return;
+    setBulkDeleting(true);
+    try {
+      await Promise.allSettled(pastSlots.map((s) => deleteAdminSlot(s.slotId)));
+      await loadSlots();
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
 
-  // Group slots by date
-  const groupedDates = Array.from(new Set(slots.map((s) => s.slotDate).filter(Boolean))).sort();
+  const handleClearSelectedDateSlots = async () => {
+    if (selectedDateSlots.length === 0) return;
+    if (!window.confirm(`Delete all ${selectedDateSlots.length} slots on ${selectedDate}?`)) return;
+    setBulkDeleting(true);
+    try {
+      await Promise.allSettled(selectedDateSlots.map((s) => deleteAdminSlot(s.slotId)));
+      await loadSlots();
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const getSlotBookedCount = (s) => {
+    const slotLabel = formatSlotTime(s).trim().toLowerCase();
+    return (orders || []).filter((o) => {
+      if ((o?.orderStatus || '').toLowerCase() === 'cancelled') return false;
+      if (o?.slotId && s?.slotId && Number(o.slotId) === Number(s.slotId)) return true;
+      return (
+        !o?.slotId &&
+        o?.slotDate === s.slotDate &&
+        String(o?.slotTime || '').trim().toLowerCase() === slotLabel
+      );
+    }).length;
+  };
+
+  // Visible slots filter out outdated dates (< todayStr) by default
+  const visibleSlots = useMemo(() => {
+    if (showPastSlots) return slots;
+    return slots.filter((s) => !s.slotDate || s.slotDate >= todayStr);
+  }, [slots, showPastSlots, todayStr]);
+
+  // Count slots per date for calendar badges
+  const slotCountByDate = useMemo(() => {
+    const map = {};
+    visibleSlots.forEach((s) => {
+      if (!s.slotDate) return;
+      map[s.slotDate] = (map[s.slotDate] || 0) + 1;
+    });
+    return map;
+  }, [visibleSlots]);
+
+  const selectedDateSlots = useMemo(() => {
+    return visibleSlots
+      .filter((s) => s.slotDate === selectedDate)
+      .slice()
+      .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+  }, [visibleSlots, selectedDate]);
+
+  // Build calendar cells for calendarMonth
+  const calendarCells = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const firstDayOfWeek = new Date(year, month, 1).getDay(); // 0=Sun..6=Sat
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cells = [];
+    for (let i = 0; i < firstDayOfWeek; i++) {
+      cells.push(null);
+    }
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      cells.push({ day: d, iso });
+    }
+    return cells;
+  }, [calendarMonth]);
+
+  const monthTitle = calendarMonth.toLocaleDateString('en-IN', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const shiftMonth = (delta) => {
+    setCalendarMonth((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  };
+
+  const outdatedHiddenCount = slots.length - slots.filter((s) => !s.slotDate || s.slotDate >= todayStr).length;
 
   return (
     <div className="admin-slots-tab">
+      {/* Top Action Header */}
       <div className="panel-card-header" style={{ background: '#ffffff', borderRadius: '12px', border: '1px solid #e2e8f0', marginBottom: '1.25rem' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-          <select
-            className="admin-form-select"
-            value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            style={{ padding: '8px 12px', minWidth: '180px' }}
-          >
-            <option value="">All Scheduled Dates ({slots.length} slots)</option>
-            {groupedDates.map((d) => (
-              <option key={d} value={d}>
-                📅 {d} ({slots.filter((s) => s.slotDate === d).length} slots)
-              </option>
-            ))}
-          </select>
+          <div>
+            <h3>🗓️ Appointment Slot Calendar</h3>
+            <span style={{ fontSize: '0.82rem', color: '#64748b' }}>
+              Click any date on the calendar to inspect or manage slots. Outdated past slots are hidden by default.
+            </span>
+          </div>
+          <label style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            color: '#475569',
+            background: '#f8fafc',
+            border: '1px solid #cbd5e1',
+            borderRadius: '999px',
+            padding: '5px 12px',
+            cursor: 'pointer',
+          }}>
+            <input
+              type="checkbox"
+              checked={showPastSlots}
+              onChange={(e) => setShowPastSlots(e.target.checked)}
+            />
+            Show Past Dates {outdatedHiddenCount > 0 && !showPastSlots ? `(${outdatedHiddenCount} hidden)` : ''}
+          </label>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.75rem' }}>
-          <button className="btn-admin-action btn-secondary-action" onClick={loadSlots}>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {outdatedHiddenCount > 0 && (
+            <button
+              className="btn-admin-action"
+              style={{ background: '#fee2e2', color: '#991b1b', border: '1px solid #fecaca' }}
+              onClick={handleBulkDeletePastSlots}
+              disabled={bulkDeleting}
+              title="Permanently remove all past dated slots"
+            >
+              {bulkDeleting ? 'Deleting...' : `🧹 Delete ${outdatedHiddenCount} Past Slots`}
+            </button>
+          )}
+          <button className="btn-admin-action btn-secondary-action" onClick={loadSlots} disabled={bulkDeleting}>
             🔄 Refresh
           </button>
           <button
             className="btn-admin-action btn-primary-action"
             onClick={() => {
-              setBatchDates(getNext14Days().slice(0, 7));
+              const targetDate = selectedDate >= todayStr ? selectedDate : todayStr;
+              setBatchDates([targetDate]);
               setModalOpen(true);
             }}
           >
@@ -222,71 +360,232 @@ const AdminSlotsTab = ({ currentLab = null }) => {
         </div>
       </div>
 
-      {/* Slots Table Panel */}
-      <div className="admin-panel-card">
-        {loading ? (
-          <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>
-            Loading lab appointment slots…
-          </div>
-        ) : filteredSlots.length === 0 ? (
-          <div className="admin-empty-state">
-            <span className="empty-state-icon">🗓️</span>
-            <h4>No appointment slots configured</h4>
-            <p>Generate slots for the week so patients can choose morning and afternoon collection windows.</p>
+      {/* Calendar + Day Slots Split Layout */}
+      <div style={{ display: 'grid', gridTemplateColumns: '1.1fr 1.3fr', gap: '1.25rem', alignItems: 'start' }}>
+        {/* Left: Monthly Calendar */}
+        <div className="admin-panel-card" style={{ marginBottom: 0 }}>
+          <div className="panel-card-header" style={{ padding: '0.9rem 1.15rem', background: '#f8fafc' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn-table-action btn-view"
+                onClick={() => shiftMonth(-1)}
+              >
+                ◀
+              </button>
+              <strong style={{ fontSize: '0.98rem', color: '#0f172a', minWidth: '140px', textAlign: 'center' }}>
+                {monthTitle}
+              </strong>
+              <button
+                type="button"
+                className="btn-table-action btn-view"
+                onClick={() => shiftMonth(1)}
+              >
+                ▶
+              </button>
+            </div>
             <button
-              className="btn-admin-action btn-primary-action"
-              style={{ marginTop: '1rem' }}
+              type="button"
+              className="btn-table-action"
+              style={{ background: '#e0f2fe', color: '#0369a1' }}
               onClick={() => {
-                setBatchDates(getNext14Days().slice(0, 7));
-                setModalOpen(true);
+                const now = new Date();
+                setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                setSelectedDate(todayStr);
               }}
             >
-              Generate Weekly Slots
+              Today
             </button>
           </div>
-        ) : (
-          <div className="admin-table-wrap">
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>Slot ID</th>
-                  <th>Date</th>
-                  <th>Time Window</th>
-                  <th>Capacity</th>
-                  <th>Remaining</th>
-                  <th>Status</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSlots.map((s) => (
-                  <tr key={s.slotId}>
-                    <td><strong style={{ color: '#0891b2' }}>#{s.slotId}</strong></td>
-                    <td><strong>{s.slotDate}</strong></td>
-                    <td><span className="status-pill status-booked">🕐 {formatSlotTime(s)}</span></td>
-                    <td>{s.maxBookings || s.capacity || 10} bookings</td>
-                    <td>
-                      <span style={{ color: '#059669', fontWeight: 700 }}>
-                        {s.available ? 'Available' : 'Booked'}
+
+          <div style={{ padding: '1rem' }}>
+            {/* Weekday headers */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px', marginBottom: '6px', textAlign: 'center' }}>
+              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((w) => (
+                <div key={w} style={{ fontSize: '0.74rem', fontWeight: 700, color: '#64748b', padding: '4px 0' }}>
+                  {w}
+                </div>
+              ))}
+            </div>
+
+            {/* Day grid */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '6px' }}>
+              {calendarCells.map((cell, idx) => {
+                if (!cell) return <div key={`empty-${idx}`} />;
+                const isPast = cell.iso < todayStr;
+                const isDisabled = isPast && !showPastSlots;
+                const isSelected = selectedDate === cell.iso;
+                const isToday = cell.iso === todayStr;
+                const slotCount = slotCountByDate[cell.iso] || 0;
+
+                return (
+                  <button
+                    key={cell.iso}
+                    type="button"
+                    disabled={isDisabled}
+                    onClick={() => setSelectedDate(cell.iso)}
+                    style={{
+                      minHeight: '58px',
+                      padding: '6px 4px',
+                      borderRadius: '10px',
+                      border: isSelected
+                        ? '2px solid #0891b2'
+                        : isToday
+                        ? '1.5px solid #38bdf8'
+                        : slotCount > 0
+                        ? '1px solid #bae6fd'
+                        : '1px solid #e2e8f0',
+                      background: isSelected
+                        ? 'linear-gradient(135deg, #0891b2 0%, #0284c7 100%)'
+                        : isDisabled
+                        ? '#f8fafc'
+                        : slotCount > 0
+                        ? '#f0f9ff'
+                        : '#ffffff',
+                      color: isSelected ? '#ffffff' : isDisabled ? '#cbd5e1' : '#0f172a',
+                      cursor: isDisabled ? 'not-allowed' : 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    <span style={{ fontSize: '0.88rem', fontWeight: isToday || isSelected ? 800 : 600 }}>
+                      {cell.day}
+                    </span>
+                    {slotCount > 0 ? (
+                      <span style={{
+                        fontSize: '0.67rem',
+                        fontWeight: 700,
+                        padding: '1px 6px',
+                        borderRadius: '999px',
+                        background: isSelected ? 'rgba(255,255,255,0.22)' : '#e0f2fe',
+                        color: isSelected ? '#ffffff' : '#0369a1',
+                      }}>
+                        {slotCount} {slotCount === 1 ? 'slot' : 'slots'}
                       </span>
-                    </td>
-                    <td>
-                      <span className="status-pill status-completed">Active</span>
-                    </td>
-                    <td>
-                      <button
-                        className="btn-table-action btn-delete"
-                        onClick={() => handleDeleteSlot(s.slotId)}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    ) : (
+                      <span style={{ fontSize: '0.65rem', color: isSelected ? '#e0f2fe' : '#cbd5e1' }}>—</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        )}
+        </div>
+
+        {/* Right: Selected Date Slots Panel */}
+        <div className="admin-panel-card" style={{ marginBottom: 0 }}>
+          <div className="panel-card-header" style={{ padding: '0.9rem 1.25rem', background: '#f8fafc' }}>
+            <div>
+              <h3 style={{ fontSize: '1rem' }}>
+                Slots for {selectedDate
+                  ? new Date(selectedDate + 'T00:00:00').toLocaleDateString('en-IN', {
+                      weekday: 'short',
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })
+                  : 'Selected Date'}
+              </h3>
+              <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                {selectedDateSlots.length} {selectedDateSlots.length === 1 ? 'slot' : 'slots'} configured for this date
+              </span>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {selectedDateSlots.length > 0 && (
+                <button
+                  type="button"
+                  className="btn-table-action btn-delete"
+                  style={{ padding: '6px 10px' }}
+                  onClick={handleClearSelectedDateSlots}
+                  disabled={bulkDeleting}
+                  title="Delete all slots for selected date"
+                >
+                  🗑 Clear Date ({selectedDateSlots.length})
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-table-action"
+                style={{ background: '#e0f2fe', color: '#0369a1', padding: '6px 12px' }}
+                onClick={() => {
+                  setBatchDates([selectedDate >= todayStr ? selectedDate : todayStr]);
+                  setModalOpen(true);
+                }}
+              >
+                + Add Slots for Date
+              </button>
+            </div>
+          </div>
+
+          {loading ? (
+            <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>
+              Loading lab appointment slots…
+            </div>
+          ) : selectedDateSlots.length === 0 ? (
+            <div className="admin-empty-state" style={{ padding: '2.5rem 1.5rem' }}>
+              <span className="empty-state-icon">🗓️</span>
+              <h4>No active slots on {selectedDate}</h4>
+              <p>Click another highlighted calendar date on the left, or generate time windows for this date.</p>
+              <button
+                className="btn-admin-action btn-primary-action"
+                style={{ marginTop: '0.75rem' }}
+                onClick={() => {
+                  setBatchDates([selectedDate >= todayStr ? selectedDate : todayStr]);
+                  setModalOpen(true);
+                }}
+              >
+                ➕ Generate Slots for {selectedDate}
+              </button>
+            </div>
+          ) : (
+            <div className="admin-table-wrap">
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>Slot ID</th>
+                    <th>Time Window</th>
+                    <th>Capacity</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedDateSlots.map((s) => {
+                    const maxCap = Number(s.maxBookings || s.capacity || 10);
+                    const bookedCount = getSlotBookedCount(s);
+                    const remainingCap = Math.max(0, maxCap - bookedCount);
+                    const isFull = !s.available || remainingCap <= 0;
+                    return (
+                      <tr key={s.slotId}>
+                        <td><strong style={{ color: '#0891b2' }}>#{s.slotId}</strong></td>
+                        <td><span className="status-pill status-booked">🕐 {formatSlotTime(s)}</span></td>
+                        <td>
+                          <strong>{bookedCount}</strong> / {maxCap} booked
+                        </td>
+                        <td>
+                          <span className={`status-pill ${isFull ? 'status-cancelled' : 'status-completed'}`}>
+                            {isFull ? 'Full / Booked' : `${remainingCap} left`}
+                          </span>
+                        </td>
+                        <td>
+                          <button
+                            className="btn-table-action btn-delete"
+                            onClick={() => handleDeleteSlot(s.slotId)}
+                          >
+                            Delete
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Batch Create Slots Modal */}
