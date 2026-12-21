@@ -178,7 +178,7 @@ export const uploadFile = async (file, folder = 'prescriptions', customFilename 
     if (customFilename) formData.append('customFilename', customFilename);
   }
   if (folder) formData.append('folder', folder);
-  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('superAdminToken') || localStorage.getItem('authToken');
   const res = await fetch(`${BASE_URL}/api/upload`, {
     method: 'POST',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -207,11 +207,70 @@ export const getLabLocationsByPincode = (pincode) =>
 export const getLabById = (labId = LAB_ID) =>
   request('GET', '/api/lab/labbyid', null, { id: labId });
 
+export const getLabBySlug = (slug) =>
+  request('GET', `/api/lab/byslug/${encodeURIComponent(slug)}`);
+
 export const getAllLabs = () =>
   request('GET', '/api/lab/');
 
 export const getLabByAdminToken = () =>
   request('GET', '/api/lab/labbyadmin');
+
+export const getLabsWithToken = async (token) => {
+  const res = await fetch(`${BASE_URL}/api/lab/labbyadmin`, {
+    method: 'GET',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return [];
+  const data = await res.json().catch(() => []);
+  return Array.isArray(data) ? data : [];
+};
+
+// ─── Super Admin APIs ────────────────────────────────────────────────────────
+export const superAdminLogin = (email, password) =>
+  request('POST', '/api/superadmin/login', null, { email, password });
+
+export const getSuperAdminLabs = () =>
+  request('GET', '/api/superadmin/labs');
+
+export const getSuperAdminAdmins = () =>
+  request('GET', '/api/superadmin/admins');
+
+export const getSuperAdminMappings = () =>
+  request('GET', '/api/superadmin/mappings');
+
+export const createSuperAdminLab = (payload) =>
+  request('POST', '/api/superadmin/labs/create', payload);
+
+export const updateSuperAdminLabBranding = (labId, payload) =>
+  request('PUT', `/api/superadmin/labs/${labId}/branding`, payload);
+
+export const verifySuperAdminLab = (labId, status) =>
+  request('PUT', '/api/superadmin/verify-lab', null, { labId, status });
+
+export const createSuperAdminAdmin = (payload) =>
+  request('POST', '/api/superadmin/create-admin', payload);
+
+export const verifySuperAdminAdmin = (adminId, status) =>
+  request('PUT', '/api/superadmin/verify-admin', null, { adminId, status });
+
+export const assignAdminToLab = (adminId, labId) =>
+  request('POST', '/api/superadmin/assign-admin', null, { adminId, labId });
+
+export const unassignAdminFromLab = (adminId, labId) =>
+  request('DELETE', '/api/superadmin/unassign-admin', null, { adminId, labId });
+
+export const deleteSuperAdminLab = (labId) =>
+  request('DELETE', `/api/superadmin/labs/${labId}`);
+
+export const updateSuperAdminAdmin = (adminPayload) =>
+  request('PUT', '/api/lab-admin/update', adminPayload);
+
+export const deleteSuperAdminAdmin = (adminId) =>
+  request('DELETE', `/api/lab-admin/delete/${adminId}`);
+
+export const changeSuperAdminPassword = (payload) =>
+  request('PUT', '/api/superadmin/change-password', payload);
 
 export const lookupUserByMobile = (mobile) =>
   request('GET', '/api/user/lookup-by-mobile', null, { mobile });
@@ -433,7 +492,7 @@ export const getOrderInvoiceUrl = (orderId) =>
   `${BASE_URL}/api/orders/${orderId}/invoice`;
 
 export const downloadOrderInvoice = async (orderId) => {
-  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('superAdminToken') || localStorage.getItem('authToken');
   const res = await fetch(`${BASE_URL}/api/orders/${orderId}/invoice`, {
     method: 'GET',
     headers: token ? { Authorization: `Bearer ${token}` } : {},
@@ -474,7 +533,7 @@ export const shareOrderPdfOnWhatsApp = async ({
     throw new Error('PDF file is not available yet.');
   }
 
-  const token = localStorage.getItem('adminToken') || localStorage.getItem('authToken');
+  const token = localStorage.getItem('adminToken') || localStorage.getItem('superAdminToken') || localStorage.getItem('authToken');
   const res = await fetch(targetUrl, {
     method: 'GET',
     headers: token && type === 'invoice' ? { Authorization: `Bearer ${token}` } : {},

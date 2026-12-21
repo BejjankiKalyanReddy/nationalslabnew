@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import {
   getOrdersByLab,
   getTestsByLab,
@@ -7,6 +7,8 @@ import {
   getLabLocationsByLabId,
   getAdminSlots,
   getLabById,
+  getLabBySlug,
+  getLabsWithToken,
   downloadOrderInvoice,
   shareOrderPdfOnWhatsApp,
   isJwtExpired,
@@ -25,6 +27,7 @@ import './admin.css';
 
 const AdminPage = () => {
   const navigate = useNavigate();
+  const { labSlug } = useParams();
 
   // Authentication State with automatic upgrade of legacy/malformed tokens
   const [adminToken, setAdminToken] = useState(() => {
@@ -62,6 +65,8 @@ const AdminPage = () => {
   const [editingOrderForDesk, setEditingOrderForDesk] = useState(null);
   const [bookingSuccessPopup, setBookingSuccessPopup] = useState(null);
   const [currentLab, setCurrentLab] = useState(null);
+  const [labLoading, setLabLoading] = useState(true);
+  const [labLookupError, setLabLookupError] = useState('');
   const [orders, setOrders] = useState([]);
   const [tests, setTests] = useState([]);
   const [agents, setAgents] = useState([]);
@@ -73,24 +78,69 @@ const AdminPage = () => {
   const [newOrderAlert, setNewOrderAlert] = useState(null);
   const prevOrdersCountRef = useRef(0);
 
-  const labId = currentLab?.labId || LAB_ID;
+  const labId = currentLab?.labId || (!labSlug ? LAB_ID : null);
 
-  // Load Lab Profile
+  // Load Lab Profile dynamically from URL /:labSlug/admin or default LAB_ID on /admin
   useEffect(() => {
+    let cancelled = false;
     const fetchLabInfo = async () => {
+      setLabLoading(true);
+      setLabLookupError('');
       try {
-        const labData = await getLabById(LAB_ID);
-        if (labData) setCurrentLab(labData);
+        const labData = labSlug ? await getLabBySlug(labSlug) : await getLabById(LAB_ID);
+        if (cancelled) return;
+        if (labData && labData.labId) {
+          setCurrentLab(labData);
+          document.title = `${labData.labName || 'Lab'} — Admin Portal`;
+        } else {
+          setCurrentLab(null);
+          if (labSlug) setLabLookupError(`No diagnostic lab found for "${labSlug}".`);
+        }
       } catch (err) {
+        if (cancelled) return;
         console.warn('Could not fetch lab info:', err);
+        setCurrentLab(null);
+        if (labSlug) {
+          setLabLookupError(`Diagnostic lab "${labSlug}" was not found or is unavailable.`);
+        }
+      } finally {
+        if (!cancelled) setLabLoading(false);
       }
     };
     fetchLabInfo();
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [labSlug]);
+
+  // Verify existing admin session has access to resolved labId when visiting /:labSlug/admin
+  useEffect(() => {
+    if (!adminToken || !currentLab?.labId) return;
+    let cancelled = false;
+    const verifyAccess = async () => {
+      try {
+        const mappedLabs = await getLabsWithToken(adminToken);
+        if (cancelled) return;
+        if (Array.isArray(mappedLabs) && mappedLabs.length > 0) {
+          const allowed = mappedLabs.some((l) => Number(l.labId) === Number(currentLab.labId));
+          if (!allowed) {
+            localStorage.removeItem('adminToken');
+            localStorage.removeItem('adminUser');
+            setAdminToken(null);
+            setAdminUser(null);
+          }
+        }
+      } catch (_) {}
+    };
+    verifyAccess();
+    return () => {
+      cancelled = true;
+    };
+  }, [adminToken, currentLab?.labId]);
 
   // Fetch all lab data
   const refreshAllData = async () => {
-    if (!adminToken) return;
+    if (!adminToken || !labId) return;
     try {
       const [ordersRes, testsRes, agentsRes, locsRes, slotsRes] = await Promise.allSettled([
         getOrdersByLab(labId),
@@ -134,20 +184,20 @@ const AdminPage = () => {
 
   // Initial load
   useEffect(() => {
-    if (adminToken) {
+    if (adminToken && labId && !labLoading) {
       setLoadingInitial(true);
       refreshAllData().finally(() => setLoadingInitial(false));
     }
-  }, [adminToken, labId]);
+  }, [adminToken, labId, labLoading]);
 
   // Real-time polling every 8 seconds
   useEffect(() => {
-    if (!adminToken) return;
+    if (!adminToken || !labId || labLoading) return;
     const interval = setInterval(() => {
       refreshAllData();
     }, 8000);
     return () => clearInterval(interval);
-  }, [adminToken, labId]);
+  }, [adminToken, labId, labLoading]);
 
   const handleLoginSuccess = (admin, token) => {
     setAdminUser(admin);
@@ -161,8 +211,58 @@ const AdminPage = () => {
     setAdminToken(null);
   };
 
+  if (labLoading) {
+    return (
+      <div className="admin-login-wrapper">
+        <div className="admin-login-card" style={{ textAlign: 'center', padding: '2.5rem' }}>
+          <div style={{ fontSize: '2rem', marginBottom: '0.75rem' }}>🔬</div>
+          <h3 style={{ margin: '0 0 6px', color: '#0f172a' }}>Loading Lab Portal…</h3>
+          <p style={{ margin: 0, color: '#64748b', fontSize: '0.88rem' }}>
+            Fetching branding and configuration for {labSlug || 'NationalsLab'}…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (labLookupError) {
+    return (
+      <div className="admin-login-wrapper">
+        <div className="admin-login-card" style={{ textAlign: 'center', padding: '2.5rem' }}>
+          <div style={{ fontSize: '2.4rem', marginBottom: '0.75rem' }}>🏥</div>
+          <h2 style={{ margin: '0 0 8px', color: '#0f172a' }}>Lab Admin Portal Not Found</h2>
+          <p style={{ margin: '0 0 1.5rem', color: '#64748b', fontSize: '0.9rem' }}>
+            {labLookupError}
+          </p>
+          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-admin-action btn-primary-action"
+              onClick={() => navigate('/nationalslab/admin')}
+            >
+              Go to NationalsLab Admin
+            </button>
+            <button
+              type="button"
+              className="btn-admin-action btn-secondary-action"
+              onClick={() => navigate('/admin')}
+            >
+              Open Super Admin (/admin)
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!adminToken || !adminUser) {
-    return <AdminLogin onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <AdminLogin
+        onLoginSuccess={handleLoginSuccess}
+        labInfo={currentLab}
+        isSlugRoute={Boolean(labSlug && labSlug.toLowerCase() !== 'nationalslab')}
+      />
+    );
   }
 
   // Count pending orders
@@ -170,14 +270,23 @@ const AdminPage = () => {
     (o) => (o.orderStatus || '').toLowerCase() === 'pending'
   ).length;
 
+  const brandName = currentLab?.labName || 'NationalsLab';
+  const brandLogo = currentLab?.logoUrl || '/nationals_2.png';
+
   return (
     <div className="admin-layout">
       {/* ─── Sidebar Navigation ───────────────────────────────────────────── */}
       <aside className="admin-sidebar">
         <div className="admin-sidebar-header">
-          <img src="/nationals_2.png" alt="NationalsLab" className="admin-sidebar-logo" />
+          <img
+            src={brandLogo}
+            alt={brandName}
+            className="admin-sidebar-logo"
+            style={{ background: '#fff', padding: '2px', objectFit: 'contain' }}
+            onError={(e) => { e.currentTarget.src = '/nationals_2.png'; }}
+          />
           <div className="admin-sidebar-title">
-            <strong>NationalsLab</strong>
+            <strong title={brandName}>{brandName}</strong>
             <span>Admin Center</span>
           </div>
         </div>
@@ -186,7 +295,7 @@ const AdminPage = () => {
         <div className="sidebar-lab-pill">
           <div className="sidebar-lab-info">
             <span className="sidebar-lab-label">Current Lab</span>
-            <span className="sidebar-lab-name">{currentLab?.labName || 'NationalsLab'}</span>
+            <span className="sidebar-lab-name">{brandName}</span>
           </div>
           <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 800 }}>ID:{labId}</span>
         </div>

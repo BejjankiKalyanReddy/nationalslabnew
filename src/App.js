@@ -15,6 +15,7 @@ import BookingModal from './components/BookingModal';
 import Footer from './components/Footer';
 import ReportViewerPage from './components/ReportViewerPage';
 import AdminPage from './admin/AdminPage';
+import SuperAdminPage from './admin/SuperAdminPage';
 import './index.css';
 
 const GlobalBookingModalWrapper = () => {
@@ -38,7 +39,10 @@ const GlobalBookingModalWrapper = () => {
 
 const AppContent = () => {
   const location = useLocation();
-  const isAdminRoute = location.pathname.startsWith('/admin');
+  const isAdminRoute =
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/superadmin') ||
+    /^\/[^/]+\/admin(\/|$)/i.test(location.pathname);
 
   return (
     <div className="App">
@@ -61,8 +65,12 @@ const AppContent = () => {
         <Route path="/report/*" element={<ReportViewerPage mode="report" />} />
         <Route path="/invoice" element={<ReportViewerPage mode="invoice" />} />
         <Route path="/invoice/:orderId" element={<ReportViewerPage mode="invoice" />} />
-        <Route path="/admin" element={<AdminPage />} />
-        <Route path="/admin/*" element={<AdminPage />} />
+        <Route path="/admin" element={<SuperAdminPage />} />
+        <Route path="/admin/*" element={<SuperAdminPage />} />
+        <Route path="/:labSlug/admin" element={<AdminPage />} />
+        <Route path="/:labSlug/admin/*" element={<AdminPage />} />
+        <Route path="/superadmin" element={<SuperAdminPage />} />
+        <Route path="/superadmin/*" element={<SuperAdminPage />} />
       </Routes>
 
       {!isAdminRoute && <Footer />}
