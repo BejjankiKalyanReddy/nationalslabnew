@@ -2,30 +2,34 @@ import React, { useState, useEffect } from 'react';
 import { adminLogin, getLabsWithToken, DEFAULT_ADMIN_USER } from '../services/api';
 
 const AdminLogin = ({ onLoginSuccess, labInfo = null, isSlugRoute = false }) => {
-  const [email, setEmail] = useState(isSlugRoute ? '' : 'admin@nationalslab.com');
+  const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    if (isSlugRoute) {
-      setEmail('');
-    }
+    setError('');
   }, [isSlugRoute, labInfo?.labId]);
 
   const handleLogin = async (e) => {
     if (e) e.preventDefault();
-    if (!email.trim()) {
-      setError('Please enter your admin email');
+    const cleanedLogin = loginId.trim();
+    if (!cleanedLogin || !cleanedLogin.includes('.')) {
+      setError(`Please enter your login ID in labcode.usercode format (e.g. ${labInfo?.labCode || 'nat100'}.sruj100)`);
       return;
     }
     setLoading(true);
     setError('');
 
     try {
-      const res = await adminLogin(email.trim(), password);
+      const res = await adminLogin(cleanedLogin, password);
       if (res && res.token) {
         if (labInfo?.labId) {
+          if (res.lab?.labId && Number(res.lab.labId) !== Number(labInfo.labId)) {
+            setError(`Entered lab code belongs to ${res.lab.labName || 'another lab'}, not ${labInfo.labName || 'this laboratory'}.`);
+            setLoading(false);
+            return;
+          }
           const mappedLabs = await getLabsWithToken(res.token);
           if (Array.isArray(mappedLabs) && mappedLabs.length > 0) {
             const hasAccess = mappedLabs.some((l) => Number(l.labId) === Number(labInfo.labId));
@@ -53,6 +57,7 @@ const AdminLogin = ({ onLoginSuccess, labInfo = null, isSlugRoute = false }) => 
 
   const brandName = labInfo?.labName || 'NationalsLab';
   const brandLogo = labInfo?.logoUrl || '/nationals_2.png';
+  const exampleHint = `${labInfo?.labCode || 'nat100'}.sruj100`;
 
   return (
     <div className="admin-login-wrapper">
@@ -66,8 +71,8 @@ const AdminLogin = ({ onLoginSuccess, labInfo = null, isSlugRoute = false }) => 
           />
           <h2>{brandName} Admin Portal</h2>
           <p>
-            {labInfo?.labId ? `Lab ID: ${labInfo.labId} • ` : ''}
-            Sign in to manage orders, tests, phlebotomists, and lab operations
+            {labInfo?.labCode ? `Lab Code: ${labInfo.labCode.toUpperCase()} • ` : labInfo?.labId ? `Lab ID: ${labInfo.labId} • ` : ''}
+            Sign in with your <strong>labcode.usercode</strong> &amp; password
           </p>
         </div>
 
@@ -79,14 +84,15 @@ const AdminLogin = ({ onLoginSuccess, labInfo = null, isSlugRoute = false }) => 
 
         <form onSubmit={handleLogin}>
           <div className="admin-form-group" style={{ marginBottom: '1rem' }}>
-            <label>Admin Email</label>
+            <label>Lab &amp; User Code (labcode.usercode)</label>
             <input
-              type="email"
+              type="text"
               className="admin-form-input"
               required
-              placeholder={isSlugRoute ? 'admin@yourlab.com' : 'admin@nationalslab.com'}
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="username"
+              placeholder={exampleHint}
+              value={loginId}
+              onChange={(e) => setLoginId(e.target.value)}
             />
           </div>
 

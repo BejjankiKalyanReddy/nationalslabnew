@@ -272,6 +272,9 @@ export const deleteSuperAdminAdmin = (adminId) =>
 export const changeSuperAdminPassword = (payload) =>
   request('PUT', '/api/superadmin/change-password', payload);
 
+export const resetSuperAdminAdminPassword = (adminId, newPassword) =>
+  request('PUT', `/api/superadmin/admins/${adminId}/reset-password`, { newPassword });
+
 export const lookupUserByMobile = (mobile) =>
   request('GET', '/api/user/lookup-by-mobile', null, { mobile });
 
@@ -315,15 +318,36 @@ export const uploadLabInvoiceTemplate = async (labId = LAB_ID, file) => {
   return await updateLabInvoiceTemplate(labId, fileUrl);
 };
 
+export const updateLabReportChrome = (labId = LAB_ID, payload = {}) =>
+  request('PUT', '/api/lab/update-report-chrome', payload, { labId });
+
+export const uploadLabReportChromeFile = async (labId = LAB_ID, kind = 'header', file) => {
+  const ext = file?.name?.includes('.') ? file.name.split('.').pop().toLowerCase() : 'png';
+  const folder = kind === 'footer' ? 'report_footers' : 'report_headers';
+  const customFilename = `report_${kind}_lab_${labId}_${Date.now()}.${ext}`;
+  const uploaded = await uploadFile(file, folder, customFilename);
+  const url = uploaded?.url || uploaded?.fileUrl || '';
+  if (!url) {
+    throw new Error(`Report ${kind} upload did not return a URL`);
+  }
+  return await updateLabReportChrome(
+    labId,
+    kind === 'footer' ? { reportFooterUrl: url } : { reportHeaderUrl: url }
+  );
+};
+
 // ─── Lab Admin Authentication ────────────────────────────────────────────────
-export const adminLogin = (email, password) =>
-  request('GET', '/api/lab-admin/login', null, { email, password });
+export const adminLogin = (loginId, password) =>
+  request('GET', '/api/lab-admin/login', null, { loginId, password });
 
 export const adminSignup = (payload) =>
   request('POST', '/api/lab-admin/signup', payload);
 
 export const getLabAdminByToken = () =>
   request('GET', '/api/lab-admin/getbytoken');
+
+export const changeOwnAdminPassword = (currentPassword, newPassword) =>
+  request('PUT', '/api/lab-admin/change-password', { currentPassword, newPassword });
 
 // ─── Admin Orders Management ─────────────────────────────────────────────────
 export const getOrdersByLab = (labId = LAB_ID) =>
@@ -443,9 +467,10 @@ export const deleteBanner = (bannerId) =>
   request('DELETE', `/api/banners/delete/${bannerId}`);
 
 // ─── Lab Report Templates & PDF Report Generation ───────────────────────────
-export const uploadReportTemplate = async (testId, file) => {
+export const uploadReportTemplate = async (testId, file, templateMode = 'FULL_TEMPLATE') => {
   const formData = new FormData();
   formData.append('file', file);
+  if (templateMode) formData.append('templateMode', templateMode);
   const token = localStorage.getItem('adminToken');
   const res = await fetch(`${BASE_URL}/api/report-templates/upload/${testId}`, {
     method: 'POST',

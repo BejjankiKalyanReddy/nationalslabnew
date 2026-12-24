@@ -12,10 +12,11 @@ import {
   deleteReportTemplate,
   rescanReportTemplate,
   getTemplatePreviewUrl,
+  uploadLabReportChromeFile,
   LAB_ID,
 } from '../services/api';
 
-const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
+const AdminTestsTab = ({ tests = [], currentLab = null, onLabUpdated, onRefresh }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
@@ -37,6 +38,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [templateTargetTest, setTemplateTargetTest] = useState(null);
   const [templateData, setTemplateData] = useState(null);
+  const [templateMode, setTemplateMode] = useState('FULL_TEMPLATE');
   const [templateFields, setTemplateFields] = useState([]);
   const [templateQrConfig, setTemplateQrConfig] = useState({ enabled: true, page: 1, x: 493, y: 738, size: 74 });
   const [templateLoading, setTemplateLoading] = useState(false);
@@ -48,7 +50,13 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
   const [previewCacheBust, setPreviewCacheBust] = useState(Date.now());
   const [placementTarget, setPlacementTarget] = useState({ type: 'none', fieldIndex: -1 });
   const [showVisualEditor, setShowVisualEditor] = useState(true);
+  const [chromeUploading, setChromeUploading] = useState('');
+  const [selectedTestIds, setSelectedTestIds] = useState([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const selectAllCheckboxRef = useRef(null);
   const templatePdfInputRef = useRef(null);
+  const modalHeaderInputRef = useRef(null);
+  const modalFooterInputRef = useRef(null);
 
   const activeLabId = currentLab?.labId || LAB_ID;
 
@@ -69,9 +77,15 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     refreshTemplateSummaries();
   }, [activeLabId]);
 
+  useEffect(() => {
+    const validIds = new Set((tests || []).map((t) => t.testId));
+    setSelectedTestIds((prev) => prev.filter((id) => validIds.has(id)));
+  }, [tests]);
+
   const handleOpenTemplateModal = async (t) => {
     setTemplateTargetTest(t);
     setTemplateData(null);
+    setTemplateMode('FULL_TEMPLATE');
     setTemplateFields([]);
     setTemplateError('');
     setTemplateSuccess('');
@@ -85,6 +99,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
       const res = await getReportTemplateByTest(t.testId);
       if (res && res.exists) {
         setTemplateData(res);
+        setTemplateMode(res.templateMode || 'FULL_TEMPLATE');
         setTemplateFields(Array.isArray(res.fields) ? res.fields : []);
         if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
       }
@@ -107,18 +122,22 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     setTemplateError('');
     setTemplateSuccess('');
     try {
-      const res = await uploadReportTemplate(templateTargetTest.testId, file);
+      const res = await uploadReportTemplate(templateTargetTest.testId, file, templateMode);
       setTemplateData(res);
+      if (res.templateMode) setTemplateMode(res.templateMode);
       const fields = Array.isArray(res.fields) ? res.fields : [];
       setTemplateFields(fields);
       if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
       setPreviewPage(1);
       setPreviewCacheBust(Date.now());
       setPlacementTarget({ type: 'none', fieldIndex: -1 });
+      const modeText = (res.templateMode || templateMode) === 'HEADER_FOOTER_MIDDLE'
+        ? 'Modular Middle PDF composed with Lab Header & Footer'
+        : 'Full Template PDF uploaded';
       setTemplateSuccess(
         fields.length > 0
-          ? `✅ Template PDF uploaded & ${fields.length} AcroForm field(s) extracted automatically!`
-          : '✅ Static Template PDF uploaded! Click "Add Field" and click anywhere on the PDF preview below to place fields & QR.'
+          ? `✅ ${modeText} & ${fields.length} field(s) extracted automatically!`
+          : `✅ ${modeText}! Click "Add Field" and click anywhere on the PDF preview below to place fields & QR.`
       );
       refreshTemplateSummaries();
     } catch (err) {
@@ -126,6 +145,27 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     } finally {
       setTemplateUploading(false);
       if (templatePdfInputRef.current) templatePdfInputRef.current.value = '';
+    }
+  };
+
+  const handleModalChromeUpload = async (kind, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setChromeUploading(kind);
+    setTemplateError('');
+    setTemplateSuccess('');
+    try {
+      const updatedLab = await uploadLabReportChromeFile(activeLabId, kind, file);
+      if (onLabUpdated && updatedLab) onLabUpdated(updatedLab);
+      if (onRefresh) onRefresh();
+      setPreviewCacheBust(Date.now());
+      setTemplateSuccess(`✅ Shared Lab Report ${kind === 'header' ? 'Header' : 'Footer'} uploaded!`);
+    } catch (err) {
+      setTemplateError(err?.message || `Failed to upload report ${kind}`);
+    } finally {
+      setChromeUploading('');
+      if (kind === 'header' && modalHeaderInputRef.current) modalHeaderInputRef.current.value = '';
+      if (kind === 'footer' && modalFooterInputRef.current) modalFooterInputRef.current.value = '';
     }
   };
 
@@ -212,6 +252,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         y: f.y === '' || f.y === null || f.y === undefined ? null : parseFloat(f.y),
       }));
       const res = await updateReportTemplateFields(templateTargetTest.testId, {
+        templateMode,
         fields: cleanedFields,
         qrConfig: {
           ...templateQrConfig,
@@ -222,9 +263,11 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         },
       });
       setTemplateData(res);
+      if (res.templateMode) setTemplateMode(res.templateMode);
       setTemplateFields(Array.isArray(res.fields) ? res.fields : []);
       if (res.qrConfig) setTemplateQrConfig(res.qrConfig);
-      setTemplateSuccess('✅ Template fields & QR settings saved!');
+      setPreviewCacheBust(Date.now());
+      setTemplateSuccess('✅ Template fields, mode & QR settings saved!');
       refreshTemplateSummaries();
     } catch (err) {
       setTemplateError(err.message || 'Failed to save template configuration');
@@ -328,6 +371,37 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     return matchesSearch && matchesCat;
   });
 
+  const visibleTestIds = useMemo(() => filteredTests.map((t) => t.testId), [filteredTests]);
+  const allVisibleSelected =
+    visibleTestIds.length > 0 && visibleTestIds.every((id) => selectedTestIds.includes(id));
+  const someVisibleSelected =
+    visibleTestIds.some((id) => selectedTestIds.includes(id)) && !allVisibleSelected;
+  const selectedTestsList = useMemo(
+    () => tests.filter((t) => selectedTestIds.includes(t.testId)),
+    [tests, selectedTestIds]
+  );
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  const toggleSelectOne = (testId) => {
+    setSelectedTestIds((prev) =>
+      prev.includes(testId) ? prev.filter((id) => id !== testId) : [...prev, testId]
+    );
+  };
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      const visibleSet = new Set(visibleTestIds);
+      setSelectedTestIds((prev) => prev.filter((id) => !visibleSet.has(id)));
+    } else {
+      setSelectedTestIds((prev) => Array.from(new Set([...prev, ...visibleTestIds])));
+    }
+  };
+
   const handleOpenAdd = () => {
     setEditingTest(null);
     setForm(initialForm);
@@ -430,9 +504,46 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     if (!window.confirm(`Are you sure you want to delete test "${t.testName}" (ID: #${t.testId})?`)) return;
     try {
       await deleteTest(t.testId);
+      setSelectedTestIds((prev) => prev.filter((id) => id !== t.testId));
       onRefresh();
     } catch (err) {
       alert(err.message || 'Failed to delete test');
+    }
+  };
+
+  const handleBulkDeleteSelected = async () => {
+    if (selectedTestsList.length === 0) return;
+    const count = selectedTestsList.length;
+    if (
+      !window.confirm(
+        `Are you sure you want to permanently delete ${count} selected test(s) from the catalog? This cannot be undone.`
+      )
+    ) {
+      return;
+    }
+    setBulkDeleting(true);
+    try {
+      const results = await Promise.allSettled(
+        selectedTestsList.map((t) => deleteTest(t.testId))
+      );
+      const deletedIds = new Set();
+      let failCount = 0;
+      results.forEach((r, idx) => {
+        if (r.status === 'fulfilled') {
+          deletedIds.add(selectedTestsList[idx].testId);
+        } else {
+          failCount++;
+        }
+      });
+      setSelectedTestIds((prev) => prev.filter((id) => !deletedIds.has(id)));
+      onRefresh();
+      if (failCount > 0) {
+        alert(`Deleted ${deletedIds.size} test(s), but ${failCount} test(s) could not be deleted.`);
+      }
+    } catch (err) {
+      alert(err.message || 'Failed to delete selected tests');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -598,12 +709,16 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
     XLSX.writeFile(wb, 'NationalsLab_Test_Catalog_Template.xlsx');
   };
 
-  // 2. Export Current Diagnostic Catalog to Excel
-  const handleExportCatalog = () => {
+  // 2. Export Current or Selected Diagnostic Catalog to Excel
+  const handleExportCatalog = (onlySelected = false) => {
     try {
-      const dataToExport = filteredTests.length > 0 ? filteredTests : tests;
+      const dataToExport = onlySelected
+        ? selectedTestsList
+        : filteredTests.length > 0
+          ? filteredTests
+          : tests;
       if (dataToExport.length === 0) {
-        alert('No diagnostic tests found to export.');
+        alert(onlySelected ? 'No tests selected to export.' : 'No diagnostic tests found to export.');
         return;
       }
 
@@ -662,7 +777,8 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
       XLSX.utils.book_append_sheet(wb, ws, 'Diagnostic Catalog');
 
       const dateStr = new Date().toISOString().split('T')[0];
-      XLSX.writeFile(wb, `NationalsLab_Diagnostic_Catalog_${dateStr}.xlsx`);
+      const suffix = onlySelected ? `_Selected_${dataToExport.length}` : '';
+      XLSX.writeFile(wb, `NationalsLab_Diagnostic_Catalog${suffix}_${dateStr}.xlsx`);
     } catch (err) {
       console.error('Failed to export catalog:', err);
       alert('Error exporting catalog: ' + err.message);
@@ -773,7 +889,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         <div style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             className="btn-admin-action btn-emerald-action"
-            onClick={handleExportCatalog}
+            onClick={() => handleExportCatalog(false)}
             title="Export all currently displayed tests to formatted Excel (.xlsx)"
           >
             📊 Download Catalog (.xlsx)
@@ -804,6 +920,73 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
         </div>
       </div>
 
+      {/* Multi-Select Action Bar */}
+      {selectedTestIds.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem',
+            padding: '0.7rem 1rem',
+            marginBottom: '0.85rem',
+            borderRadius: '10px',
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+            <strong style={{ color: '#1e40af', fontSize: '0.9rem' }}>
+              ✓ {selectedTestIds.length} test(s) selected
+            </strong>
+            {!allVisibleSelected && visibleTestIds.length > 0 && (
+              <button
+                type="button"
+                className="btn-table-action"
+                onClick={toggleSelectAllVisible}
+                style={{ fontSize: '0.78rem' }}
+              >
+                Select all {visibleTestIds.length} visible
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-table-action"
+              onClick={() => setSelectedTestIds([])}
+              style={{ fontSize: '0.78rem' }}
+            >
+              ✕ Clear Selection
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn-admin-action btn-emerald-action"
+              style={{ padding: '7px 14px', fontSize: '0.84rem' }}
+              onClick={() => handleExportCatalog(true)}
+            >
+              📊 Download Selected ({selectedTestsList.length}) (.xlsx)
+            </button>
+            <button
+              type="button"
+              className="btn-admin-action"
+              disabled={bulkDeleting}
+              onClick={handleBulkDeleteSelected}
+              style={{
+                padding: '7px 14px',
+                fontSize: '0.84rem',
+                background: '#dc2626',
+                color: '#ffffff',
+                fontWeight: 700,
+              }}
+            >
+              {bulkDeleting ? 'Deleting…' : `🗑️ Delete Selected (${selectedTestsList.length})`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Tests Table - High Density View with All Columns */}
       <div className="admin-panel-card">
         {filteredTests.length === 0 ? (
@@ -817,6 +1000,16 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
             <table className="admin-table admin-table-dense">
               <thead>
                 <tr>
+                  <th style={{ width: '38px', textAlign: 'center' }}>
+                    <input
+                      ref={selectAllCheckboxRef}
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      title="Select / Deselect all visible tests"
+                      style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                    />
+                  </th>
                   <th>Test Code</th>
                   <th style={{ minWidth: '220px' }}>Test Name</th>
                   <th>Category</th>
@@ -844,8 +1037,21 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
               <tbody>
                 {filteredTests.map((t) => {
                   const benefit = getTestBenefit(t);
+                  const isSelected = selectedTestIds.includes(t.testId);
                   return (
-                    <tr key={t.testId}>
+                    <tr
+                      key={t.testId}
+                      style={isSelected ? { background: '#eff6ff' } : undefined}
+                    >
+                      <td style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectOne(t.testId)}
+                          aria-label={`Select ${t.testName}`}
+                          style={{ cursor: 'pointer', width: '16px', height: '16px' }}
+                        />
+                      </td>
                       {/* 14. Test Code */}
                       <td>
                         {t.testCode ? (
@@ -983,7 +1189,10 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                             onClick={() => handleOpenTemplateModal(t)}
                             title="Upload PDF Report Template & configure report fields"
                           >
-                            📄 {templateMap[t.testId] ? `Template (${templateMap[t.testId].fieldCount || 0})` : 'Template'}
+                            {templateMap[t.testId]?.templateMode === 'HEADER_FOOTER_MIDDLE' ? '🧩' : '📄'}{' '}
+                            {templateMap[t.testId]
+                              ? `${templateMap[t.testId].templateMode === 'HEADER_FOOTER_MIDDLE' ? 'H+M+F' : 'Template'} (${templateMap[t.testId].fieldCount || 0})`
+                              : 'Template'}
                           </button>
                           <button
                             className="btn-table-edit"
@@ -1494,16 +1703,116 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                 </div>
               ) : (
                 <>
+                  {/* Template Reporting Mode Switcher */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateMode('FULL_TEMPLATE')}
+                      style={{
+                        textAlign: 'left',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '10px',
+                        border: templateMode === 'FULL_TEMPLATE' ? '2px solid #0284c7' : '1px solid #cbd5e1',
+                        background: templateMode === 'FULL_TEMPLATE' ? '#e0f2fe' : '#ffffff',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0f172a' }}>
+                        📄 Entire Template PDF (Standard)
+                      </div>
+                      <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '2px' }}>
+                        Single complete A4 PDF with header, test body, and footer included.
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setTemplateMode('HEADER_FOOTER_MIDDLE')}
+                      style={{
+                        textAlign: 'left',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '10px',
+                        border: templateMode === 'HEADER_FOOTER_MIDDLE' ? '2px solid #0284c7' : '1px solid #cbd5e1',
+                        background: templateMode === 'HEADER_FOOTER_MIDDLE' ? '#e0f2fe' : '#ffffff',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, fontSize: '0.88rem', color: '#0f172a' }}>
+                        🧩 Header + Middle + Footer Mode
+                      </div>
+                      <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '2px' }}>
+                        Reuses your Lab Header &amp; Footer (uploaded once) + Middle PDF with test variables.
+                      </div>
+                    </button>
+                  </div>
+
+                  {/* Lab Header & Footer Quick Status / Upload Strip (for Modular Mode) */}
+                  {templateMode === 'HEADER_FOOTER_MIDDLE' && (
+                    <div style={{ background: '#f0f9ff', padding: '0.85rem 1rem', borderRadius: '10px', border: '1px solid #bae6fd' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px', marginBottom: '0.55rem' }}>
+                        <strong style={{ fontSize: '0.85rem', color: '#0369a1' }}>
+                          🏥 Shared Lab Header &amp; Footer (Uploaded Once Per Lab)
+                        </strong>
+                        <span style={{ fontSize: '0.73rem', color: '#0284c7', fontWeight: 600 }}>
+                          Ideal: Header 210×40 mm (2480×472 px) • Footer 210×22 mm (2480×260 px)
+                        </span>
+                      </div>
+
+                      <input ref={modalHeaderInputRef} type="file" accept="image/*,application/pdf" style={{ display: 'none' }} onChange={(e) => handleModalChromeUpload('header', e)} />
+                      <input ref={modalFooterInputRef} type="file" accept="image/*,application/pdf" style={{ display: 'none' }} onChange={(e) => handleModalChromeUpload('footer', e)} />
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.7rem' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fff', padding: '0.55rem 0.75rem', borderRadius: '8px', border: '1px solid #e2e8f0', gap: '8px' }}>
+                          <div style={{ fontSize: '0.78rem' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>Report Header</div>
+                            <div style={{ color: currentLab?.reportHeaderUrl ? '#15803d' : '#d97706', fontWeight: 600 }}>
+                              {currentLab?.reportHeaderUrl ? '✓ Uploaded' : '⚠️ Not uploaded yet'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-table-action btn-view"
+                            disabled={!!chromeUploading}
+                            onClick={() => modalHeaderInputRef.current?.click()}
+                          >
+                            {chromeUploading === 'header' ? '⏳…' : currentLab?.reportHeaderUrl ? 'Replace Header' : 'Upload Header'}
+                          </button>
+                        </div>
+
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fff', padding: '0.55rem 0.75rem', borderRadius: '8px', border: '1px solid #e2e8f0', gap: '8px' }}>
+                          <div style={{ fontSize: '0.78rem' }}>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>Report Footer</div>
+                            <div style={{ color: currentLab?.reportFooterUrl ? '#15803d' : '#d97706', fontWeight: 600 }}>
+                              {currentLab?.reportFooterUrl ? '✓ Uploaded' : '⚠️ Not uploaded yet'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="btn-table-action btn-view"
+                            disabled={!!chromeUploading}
+                            onClick={() => modalFooterInputRef.current?.click()}
+                          >
+                            {chromeUploading === 'footer' ? '⏳…' : currentLab?.reportFooterUrl ? 'Replace Footer' : 'Upload Footer'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Upload PDF Box */}
                   <div style={{ background: '#f8fafc', padding: '1rem', borderRadius: '10px', border: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
                     <div>
                       <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.92rem' }}>
-                        {templateData?.exists ? '✅ Template PDF Configured' : 'Upload Test Report Template PDF'}
+                        {templateData?.exists
+                          ? (templateMode === 'HEADER_FOOTER_MIDDLE' ? '✅ Middle Template PDF Configured (Header + Middle + Footer)' : '✅ Template PDF Configured')
+                          : (templateMode === 'HEADER_FOOTER_MIDDLE' ? 'Upload Middle Body Template PDF' : 'Upload Test Report Template PDF')}
                       </div>
                       <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '4px' }}>
                         {templateData?.exists
                           ? `${templateData.pageCount || 1} page(s) • ${Math.round(templateData.pageWidth || 595)} × ${Math.round(templateData.pageHeight || 842)} pt • ${templateData.hasAcroform ? 'AcroForm Fields Detected' : 'Static PDF Mode'}`
-                          : 'Supports fillable PDF forms (AcroForm) with instant field extraction or static PDFs.'}
+                          : (templateMode === 'HEADER_FOOTER_MIDDLE'
+                            ? 'Upload only the middle body PDF with test variables/table. Lab Header & Footer wrap every page automatically.'
+                            : 'Supports fillable PDF forms (AcroForm) with instant field extraction or static PDFs.')}
                       </div>
                       {templateData?.templatePdfUrl && (
                         <a
@@ -1512,7 +1821,7 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                           rel="noopener noreferrer"
                           style={{ display: 'inline-block', marginTop: '6px', fontSize: '0.82rem', fontWeight: 600, color: '#0891b2' }}
                         >
-                          View Uploaded Template PDF ↗
+                          View Uploaded {templateMode === 'HEADER_FOOTER_MIDDLE' ? 'Middle ' : ''}Template PDF ↗
                         </a>
                       )}
                     </div>
@@ -1534,8 +1843,8 @@ const AdminTestsTab = ({ tests = [], currentLab = null, onRefresh }) => {
                         {templateUploading
                           ? 'Inspecting PDF…'
                           : templateData?.exists
-                            ? '🔄 Replace Template PDF'
-                            : '📤 Upload Template PDF'}
+                            ? (templateMode === 'HEADER_FOOTER_MIDDLE' ? '🔄 Replace Middle PDF' : '🔄 Replace Template PDF')
+                            : (templateMode === 'HEADER_FOOTER_MIDDLE' ? '📤 Upload Middle Template PDF' : '📤 Upload Template PDF')}
                       </button>
                       {templateData?.exists && (
                         <>

@@ -1,6 +1,6 @@
 import React, { useState, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { uploadLabInvoiceTemplate, updateLabInvoiceTemplate } from '../services/api';
+import { uploadLabInvoiceTemplate, updateLabInvoiceTemplate, uploadLabReportChromeFile, updateLabReportChrome } from '../services/api';
 
 const getTodayIso = () => {
   const d = new Date();
@@ -24,6 +24,11 @@ const AdminDashboardTab = ({
   const [tplUploading, setTplUploading] = useState(false);
   const [tplFeedback, setTplFeedback] = useState(null);
   const invoiceInputRef = useRef(null);
+
+  const [chromeUploading, setChromeUploading] = useState('');
+  const [chromeFeedback, setChromeFeedback] = useState(null);
+  const reportHeaderInputRef = useRef(null);
+  const reportFooterInputRef = useRef(null);
 
   const todayIso = getTodayIso();
   const [registerPreset, setRegisterPreset] = useState('TODAY');
@@ -203,6 +208,57 @@ const AdminDashboardTab = ({
       setTplFeedback({ type: 'error', msg: err?.message || 'Failed to remove invoice template' });
     } finally {
       setTplUploading(false);
+    }
+  };
+
+  const handleReportChromeUpload = async (kind, e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isImage = file.type?.startsWith('image/');
+    const isPdf = file.type === 'application/pdf' || file.name?.toLowerCase().endsWith('.pdf');
+    if (!isImage && !isPdf) {
+      setChromeFeedback({ type: 'error', msg: 'Please choose a PNG, JPG, WebP image or a 1-page PDF file.' });
+      return;
+    }
+    setChromeUploading(kind);
+    setChromeFeedback(null);
+    try {
+      const targetLabId = currentLab?.labId || 440287;
+      const updated = await uploadLabReportChromeFile(targetLabId, kind, file);
+      if (onLabUpdated && updated) onLabUpdated(updated);
+      if (onRefresh) onRefresh();
+      setChromeFeedback({
+        type: 'success',
+        msg: `Report ${kind === 'header' ? 'Header' : 'Footer'} updated! All modular reports will automatically include it.`,
+      });
+    } catch (err) {
+      if (err?.isSessionExpired && onSessionExpired) {
+        onSessionExpired();
+        return;
+      }
+      setChromeFeedback({ type: 'error', msg: err?.message || `Failed to upload report ${kind}` });
+    } finally {
+      setChromeUploading('');
+      if (kind === 'header' && reportHeaderInputRef.current) reportHeaderInputRef.current.value = '';
+      if (kind === 'footer' && reportFooterInputRef.current) reportFooterInputRef.current.value = '';
+    }
+  };
+
+  const handleRemoveReportChrome = async (kind) => {
+    if (!window.confirm(`Remove the uploaded Report ${kind === 'header' ? 'Header' : 'Footer'}?`)) return;
+    setChromeUploading(kind);
+    setChromeFeedback(null);
+    try {
+      const targetLabId = currentLab?.labId || 440287;
+      const payload = kind === 'footer' ? { reportFooterUrl: '' } : { reportHeaderUrl: '' };
+      const updated = await updateLabReportChrome(targetLabId, payload);
+      if (onLabUpdated && updated) onLabUpdated(updated);
+      if (onRefresh) onRefresh();
+      setChromeFeedback({ type: 'success', msg: `Report ${kind === 'header' ? 'Header' : 'Footer'} removed.` });
+    } catch (err) {
+      setChromeFeedback({ type: 'error', msg: err?.message || `Failed to remove report ${kind}` });
+    } finally {
+      setChromeUploading('');
     }
   };
   // Compute metrics
@@ -417,6 +473,154 @@ const AdminDashboardTab = ({
               No custom invoice letterhead uploaded yet. Currently using standard NationalsLab text header on PDF invoices.
             </div>
           )}
+        </div>
+      </div>
+
+      {/* Modular Lab Report Header & Footer Card (Upload Once for Header + Middle + Footer Mode) */}
+      <div className="admin-panel-card" style={{ marginBottom: '1.5rem' }}>
+        <div className="panel-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <div>
+            <h3>📄 Modular Report Header &amp; Footer (For Header + Middle + Footer Mode)</h3>
+            <span style={{ fontSize: '0.82rem', color: '#64748b' }}>
+              Upload once per lab — reused automatically on every test configured with <strong>Header + Middle + Footer</strong> mode.
+            </span>
+          </div>
+          <span style={{ fontSize: '0.76rem', fontWeight: 700, background: '#e0f2fe', color: '#0369a1', padding: '4px 10px', borderRadius: '999px' }}>
+            A4 Safe Sizes: Header 210×40 mm (2480×472 px) • Footer 210×22 mm (2480×260 px)
+          </span>
+        </div>
+        <div style={{ padding: '1rem 1.25rem' }}>
+          {chromeFeedback && (
+            <div style={{
+              marginBottom: '0.75rem',
+              padding: '0.6rem 0.9rem',
+              borderRadius: '8px',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              background: chromeFeedback.type === 'success' ? '#dcfce7' : '#fee2e2',
+              color: chromeFeedback.type === 'success' ? '#166534' : '#991b1b',
+              border: `1px solid ${chromeFeedback.type === 'success' ? '#bbf7d0' : '#fecaca'}`,
+            }}>
+              {chromeFeedback.msg}
+            </div>
+          )}
+
+          <input
+            ref={reportHeaderInputRef}
+            type="file"
+            accept="image/*,application/pdf"
+            style={{ display: 'none' }}
+            onChange={(e) => handleReportChromeUpload('header', e)}
+          />
+          <input
+            ref={reportFooterInputRef}
+            type="file"
+            accept="image/*,application/pdf"
+            style={{ display: 'none' }}
+            onChange={(e) => handleReportChromeUpload('footer', e)}
+          />
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '1rem' }}>
+            {/* Header Box */}
+            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '0.9rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px' }}>
+                <div>
+                  <strong style={{ color: '#0f172a', fontSize: '0.9rem' }}>1. Report Header Banner</strong>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                    Ideal: <strong>210 × 40 mm</strong> (2480 × 472 px @ 300 DPI)
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn-admin-action"
+                    disabled={!!chromeUploading}
+                    style={{ background: '#0ea5e9', color: '#fff', padding: '6px 10px', fontSize: '0.78rem', fontWeight: 700 }}
+                    onClick={() => reportHeaderInputRef.current?.click()}
+                  >
+                    {chromeUploading === 'header' ? '⏳…' : currentLab?.reportHeaderUrl ? '🔄 Replace' : '📤 Upload Header'}
+                  </button>
+                  {currentLab?.reportHeaderUrl && (
+                    <button
+                      type="button"
+                      className="btn-table-action btn-delete"
+                      disabled={!!chromeUploading}
+                      onClick={() => handleRemoveReportChrome('header')}
+                    >
+                      🗑
+                    </button>
+                  )}
+                </div>
+              </div>
+              {currentLab?.reportHeaderUrl ? (
+                <a href={currentLab.reportHeaderUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'block', marginTop: '8px' }}>
+                  {currentLab.reportHeaderUrl.toLowerCase().endsWith('.pdf') ? (
+                    <span style={{ fontSize: '0.82rem', color: '#0284c7', fontWeight: 700 }}>📄 View Uploaded Header PDF ↗</span>
+                  ) : (
+                    <img
+                      src={currentLab.reportHeaderUrl}
+                      alt="Lab Report Header"
+                      style={{ width: '100%', maxHeight: '95px', objectFit: 'contain', borderRadius: '6px', border: '1px solid #e2e8f0', background: '#fff' }}
+                    />
+                  )}
+                </a>
+              ) : (
+                <div style={{ marginTop: '8px', padding: '0.65rem', borderRadius: '6px', border: '1px dashed #cbd5e1', fontSize: '0.78rem', color: '#94a3b8' }}>
+                  No report header uploaded yet (PNG/JPG/PDF).
+                </div>
+              )}
+            </div>
+
+            {/* Footer Box */}
+            <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '10px', padding: '0.9rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px' }}>
+                <div>
+                  <strong style={{ color: '#0f172a', fontSize: '0.9rem' }}>2. Report Footer Banner</strong>
+                  <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                    Ideal: <strong>210 × 22 mm</strong> (2480 × 260 px; 2480 × 330 px w/ signature)
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn-admin-action"
+                    disabled={!!chromeUploading}
+                    style={{ background: '#0ea5e9', color: '#fff', padding: '6px 10px', fontSize: '0.78rem', fontWeight: 700 }}
+                    onClick={() => reportFooterInputRef.current?.click()}
+                  >
+                    {chromeUploading === 'footer' ? '⏳…' : currentLab?.reportFooterUrl ? '🔄 Replace' : '📤 Upload Footer'}
+                  </button>
+                  {currentLab?.reportFooterUrl && (
+                    <button
+                      type="button"
+                      className="btn-table-action btn-delete"
+                      disabled={!!chromeUploading}
+                      onClick={() => handleRemoveReportChrome('footer')}
+                    >
+                      🗑
+                    </button>
+                  )}
+                </div>
+              </div>
+              {currentLab?.reportFooterUrl ? (
+                <a href={currentLab.reportFooterUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'block', marginTop: '8px' }}>
+                  {currentLab.reportFooterUrl.toLowerCase().endsWith('.pdf') ? (
+                    <span style={{ fontSize: '0.82rem', color: '#0284c7', fontWeight: 700 }}>📄 View Uploaded Footer PDF ↗</span>
+                  ) : (
+                    <img
+                      src={currentLab.reportFooterUrl}
+                      alt="Lab Report Footer"
+                      style={{ width: '100%', maxHeight: '75px', objectFit: 'contain', borderRadius: '6px', border: '1px solid #e2e8f0', background: '#fff' }}
+                    />
+                  )}
+                </a>
+              ) : (
+                <div style={{ marginTop: '8px', padding: '0.65rem', borderRadius: '6px', border: '1px dashed #cbd5e1', fontSize: '0.78rem', color: '#94a3b8' }}>
+                  No report footer uploaded yet (PNG/JPG/PDF).
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

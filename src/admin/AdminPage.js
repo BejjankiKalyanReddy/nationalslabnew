@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import {
   getOrdersByLab,
   getTestsByLab,
@@ -7,10 +7,10 @@ import {
   getLabLocationsByLabId,
   getAdminSlots,
   getLabById,
-  getLabBySlug,
   getLabsWithToken,
   downloadOrderInvoice,
   shareOrderPdfOnWhatsApp,
+  changeOwnAdminPassword,
   isJwtExpired,
   LAB_ID,
 } from '../services/api';
@@ -27,7 +27,6 @@ import './admin.css';
 
 const AdminPage = () => {
   const navigate = useNavigate();
-  const { labSlug } = useParams();
 
   // Authentication State with automatic upgrade of legacy/malformed tokens
   const [adminToken, setAdminToken] = useState(() => {
@@ -78,31 +77,30 @@ const AdminPage = () => {
   const [newOrderAlert, setNewOrderAlert] = useState(null);
   const prevOrdersCountRef = useRef(0);
 
-  const labId = currentLab?.labId || (!labSlug ? LAB_ID : null);
+  // Self-service Reset / Change Password modal
+  const [pwModalOpen, setPwModalOpen] = useState(false);
+  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
+  const [pwSaving, setPwSaving] = useState(false);
+  const [pwError, setPwError] = useState('');
+  const [pwSuccess, setPwSuccess] = useState('');
 
-  // Load Lab Profile dynamically from URL /:labSlug/admin or default LAB_ID on /admin
+  const labId = currentLab?.labId || LAB_ID;
+
+  // Load Single-Lab Profile (NationalsLab LAB_ID = 440287)
   useEffect(() => {
     let cancelled = false;
     const fetchLabInfo = async () => {
       setLabLoading(true);
       setLabLookupError('');
       try {
-        const labData = labSlug ? await getLabBySlug(labSlug) : await getLabById(LAB_ID);
+        const labData = await getLabById(LAB_ID);
         if (cancelled) return;
         if (labData && labData.labId) {
           setCurrentLab(labData);
-          document.title = `${labData.labName || 'Lab'} — Admin Portal`;
-        } else {
-          setCurrentLab(null);
-          if (labSlug) setLabLookupError(`No diagnostic lab found for "${labSlug}".`);
+          document.title = `${labData.labName || 'NationalsLab'} — Admin Portal`;
         }
       } catch (err) {
-        if (cancelled) return;
-        console.warn('Could not fetch lab info:', err);
-        setCurrentLab(null);
-        if (labSlug) {
-          setLabLookupError(`Diagnostic lab "${labSlug}" was not found or is unavailable.`);
-        }
+        if (!cancelled) console.warn('Could not fetch lab info:', err);
       } finally {
         if (!cancelled) setLabLoading(false);
       }
@@ -111,7 +109,7 @@ const AdminPage = () => {
     return () => {
       cancelled = true;
     };
-  }, [labSlug]);
+  }, []);
 
   // Verify existing admin session has access to resolved labId when visiting /:labSlug/admin
   useEffect(() => {
@@ -211,6 +209,38 @@ const AdminPage = () => {
     setAdminToken(null);
   };
 
+  const openChangePwModal = () => {
+    setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    setPwError('');
+    setPwSuccess('');
+    setPwModalOpen(true);
+  };
+
+  const handleChangeOwnPassword = async (e) => {
+    e.preventDefault();
+    setPwError('');
+    setPwSuccess('');
+    if (pwForm.newPassword.length < 6) {
+      setPwError('New password must be at least 6 characters.');
+      return;
+    }
+    if (pwForm.newPassword !== pwForm.confirmPassword) {
+      setPwError('New password and confirmation do not match.');
+      return;
+    }
+    setPwSaving(true);
+    try {
+      await changeOwnAdminPassword(pwForm.currentPassword, pwForm.newPassword);
+      setPwSuccess('Your password has been updated successfully.');
+      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
+      setTimeout(() => setPwModalOpen(false), 1200);
+    } catch (err) {
+      setPwError(err?.message || 'Could not update password');
+    } finally {
+      setPwSaving(false);
+    }
+  };
+
   if (labLoading) {
     return (
       <div className="admin-login-wrapper">
@@ -218,38 +248,8 @@ const AdminPage = () => {
           <div style={{ fontSize: '2rem', marginBottom: '0.75rem' }}>🔬</div>
           <h3 style={{ margin: '0 0 6px', color: '#0f172a' }}>Loading Lab Portal…</h3>
           <p style={{ margin: 0, color: '#64748b', fontSize: '0.88rem' }}>
-            Fetching branding and configuration for {labSlug || 'NationalsLab'}…
+            Fetching branding and configuration for NationalsLab…
           </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (labLookupError) {
-    return (
-      <div className="admin-login-wrapper">
-        <div className="admin-login-card" style={{ textAlign: 'center', padding: '2.5rem' }}>
-          <div style={{ fontSize: '2.4rem', marginBottom: '0.75rem' }}>🏥</div>
-          <h2 style={{ margin: '0 0 8px', color: '#0f172a' }}>Lab Admin Portal Not Found</h2>
-          <p style={{ margin: '0 0 1.5rem', color: '#64748b', fontSize: '0.9rem' }}>
-            {labLookupError}
-          </p>
-          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className="btn-admin-action btn-primary-action"
-              onClick={() => navigate('/nationalslab/admin')}
-            >
-              Go to NationalsLab Admin
-            </button>
-            <button
-              type="button"
-              className="btn-admin-action btn-secondary-action"
-              onClick={() => navigate('/admin')}
-            >
-              Open Super Admin (/admin)
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -260,7 +260,7 @@ const AdminPage = () => {
       <AdminLogin
         onLoginSuccess={handleLoginSuccess}
         labInfo={currentLab}
-        isSlugRoute={Boolean(labSlug && labSlug.toLowerCase() !== 'nationalslab')}
+        isSlugRoute={false}
       />
     );
   }
@@ -297,7 +297,9 @@ const AdminPage = () => {
             <span className="sidebar-lab-label">Current Lab</span>
             <span className="sidebar-lab-name">{brandName}</span>
           </div>
-          <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 800 }}>ID:{labId}</span>
+          <span style={{ fontSize: '0.78rem', color: '#10b981', fontWeight: 800 }}>
+            {currentLab?.labCode ? currentLab.labCode.toUpperCase() : `ID:${labId}`}
+          </span>
         </div>
 
         {/* Navigation Tabs */}
@@ -380,16 +382,27 @@ const AdminPage = () => {
               <span className="admin-user-name">
                 {adminUser.adminName?.split(' ')[0] || 'Manager'}
               </span>
-              <span className="admin-user-role">Lab Administrator</span>
+              <span className="admin-user-role">
+                {adminUser.userCode ? `${currentLab?.labCode || ''}.${adminUser.userCode}`.replace(/^\./, '') : 'Lab Administrator'}
+              </span>
             </div>
           </div>
-          <button
-            className="admin-logout-btn"
-            onClick={handleLogout}
-            title="Sign Out of Admin Portal"
-          >
-            🚪
-          </button>
+          <div style={{ display: 'flex', gap: '4px' }}>
+            <button
+              className="admin-logout-btn"
+              onClick={openChangePwModal}
+              title="Reset / Change Password"
+            >
+              🔑
+            </button>
+            <button
+              className="admin-logout-btn"
+              onClick={handleLogout}
+              title="Sign Out of Admin Portal"
+            >
+              🚪
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -415,6 +428,15 @@ const AdminPage = () => {
               <span className="topbar-live-dot"></span>
               <span>LIVE TELEMETRY</span>
             </div>
+
+            <button
+              type="button"
+              className="btn-admin-action btn-secondary-action"
+              style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+              onClick={openChangePwModal}
+            >
+              🔑 Reset Password
+            </button>
 
             <button
               className="topbar-site-link"
@@ -512,6 +534,9 @@ const AdminPage = () => {
             <AdminTestsTab
               tests={tests}
               currentLab={currentLab}
+              onLabUpdated={(updatedLab) => {
+                if (updatedLab) setCurrentLab(updatedLab);
+              }}
               onRefresh={refreshAllData}
             />
           )}
@@ -661,6 +686,75 @@ const AdminPage = () => {
                 ✓ OK
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Self-service Reset / Change Password Modal */}
+      {pwModalOpen && (
+        <div className="admin-modal-overlay" onClick={() => setPwModalOpen(false)}>
+          <div className="admin-modal-box" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px' }}>
+            <div className="admin-modal-header">
+              <h3>🔑 Reset My Admin Password</h3>
+              <button onClick={() => setPwModalOpen(false)} style={{ background: 'transparent', border: 'none', fontSize: '1.2rem', cursor: 'pointer' }}>✕</button>
+            </div>
+            <form onSubmit={handleChangeOwnPassword}>
+              <div className="admin-modal-body" style={{ gap: '0.85rem' }}>
+                <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '0.7rem', fontSize: '0.84rem' }}>
+                  <div><strong>Admin:</strong> {adminUser.adminName || 'Lab Admin'}</div>
+                  {adminUser.userCode && (
+                    <div><strong>Login ID:</strong> <span style={{ color: '#0369a1', fontWeight: 700 }}>{`${currentLab?.labCode || ''}.${adminUser.userCode}`.replace(/^\./, '')}</span></div>
+                  )}
+                </div>
+                {pwError && (
+                  <div style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', padding: '8px 12px', borderRadius: '8px', fontSize: '0.84rem' }}>
+                    {pwError}
+                  </div>
+                )}
+                {pwSuccess && (
+                  <div style={{ background: '#dcfce7', border: '1px solid #86efac', color: '#166534', padding: '8px 12px', borderRadius: '8px', fontSize: '0.84rem', fontWeight: 600 }}>
+                    {pwSuccess}
+                  </div>
+                )}
+                <div className="admin-form-group" style={{ margin: 0 }}>
+                  <label>Current Password *</label>
+                  <input
+                    type="password"
+                    required
+                    className="admin-form-input"
+                    value={pwForm.currentPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, currentPassword: e.target.value }))}
+                  />
+                </div>
+                <div className="admin-form-group" style={{ margin: 0 }}>
+                  <label>New Password (min 6 chars) *</label>
+                  <input
+                    type="password"
+                    required
+                    className="admin-form-input"
+                    value={pwForm.newPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, newPassword: e.target.value }))}
+                  />
+                </div>
+                <div className="admin-form-group" style={{ margin: 0 }}>
+                  <label>Confirm New Password *</label>
+                  <input
+                    type="password"
+                    required
+                    className="admin-form-input"
+                    value={pwForm.confirmPassword}
+                    onChange={(e) => setPwForm((p) => ({ ...p, confirmPassword: e.target.value }))}
+                  />
+                </div>
+              </div>
+              <div className="admin-modal-footer">
+                <button type="button" className="btn-admin-action btn-secondary-action" onClick={() => setPwModalOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-admin-action btn-primary-action" disabled={pwSaving}>
+                  {pwSaving ? 'Updating…' : '💾 Update Password'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

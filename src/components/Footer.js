@@ -65,10 +65,7 @@ const Footer = () => {
                 <a href="/profile">Profile</a>
               </li>
               <li>
-                <a href="/nationalslab/admin" style={{ color: '#0891b2', fontWeight: 700 }}>🔐 Lab Admin Portal</a>
-              </li>
-              <li>
-                <a href="/admin" style={{ color: '#64748b', fontWeight: 600 }}>🛡️ Super Admin</a>
+                <a href="/admin" style={{ color: '#0891b2', fontWeight: 700 }}>🔐 Lab Admin Portal</a>
               </li>
             </ul>
           </div>
